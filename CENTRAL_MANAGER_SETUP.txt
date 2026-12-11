@@ -1,0 +1,26 @@
+MADDY X SHOP BOT — CENTRAL MANAGER SETUP
+
+1. Deploy this bot as its own Railway service.
+2. Configure BOT_TOKEN, ADMIN_ID, BOT_USERNAME=MaddyX_panel_dealer and ADMIN_CONTACT=@MaddyX_panel_dealer.
+3. Configure CENTRAL_MANAGER_API_KEY with a random secret of at least 32 characters.
+4. Attach a Railway Volume and set DATABASE_PATH to a persistent file path, e.g. /app/data/Cuibcc.db.
+5. Ensure the Railway service exposes the PORT used by the app and has an HTTPS public domain.
+6. In Central Manager, choose Connect New Bot:
+   Display name: Maddy X Shop Bot
+   API URL: https://<maddy-railway-domain>
+   Secret API Key: same CENTRAL_MANAGER_API_KEY value
+7. Verify & Connect. Maddy will appear as a Category-only bot.
+
+Available Central Manager controls:
+- View and rename/delete categories.
+- View, rename, move and delete products.
+- Edit user/reseller prices for plans.
+- View, add, change status and delete local key stock.
+- Promote/downgrade Regular User and Reseller accounts.
+
+Limitations based on the supplied bot source:
+- Supplier catalog import / automatic listing is not enabled. The bot's existing reseller API integration only shows a key-purchase operation in the supplied code; no catalog-list endpoint is configured.
+- This bot's database supports Regular and Reseller roles, not Seller roles.
+- Central Manager cannot control the bot's Telegram token, payment credentials, or supplier API secrets.
+
+Original Panel Army bot and database remain separate and unchanged.
