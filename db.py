@@ -422,34 +422,18 @@ async def archive_game(name):
         g.active=False; await s.commit(); return True
 
 async def list_categories(game=None):
+    """Return one global category list; legacy game ownership is ignored in the UI."""
     async with Session() as s:
-        if not game:
-            # Compatibility/admin overview: return categories with their owning game.
-            rows = (await s.execute(
-                select(ProductCategory.game, ProductCategory.name).order_by(ProductCategory.game, ProductCategory.name)
-            )).all()
-            counts = {}
-            product_rows = (await s.execute(
-                select(Product.game, Product.category, func.count(Product.id))
-                .where(Product.active == True).group_by(Product.game, Product.category)
-            )).all()
-            for g, name, count in product_rows:
-                counts[(g, name)] = int(count)
-            for g, name in rows:
-                counts.setdefault((g, name), 0)
-            return [{"game": g, "name": name, "count": counts.get((g, name), 0)} for g, name in sorted(counts)]
-        rows = (await s.execute(
+        rows=(await s.execute(
             select(Product.category, func.count(Product.id))
-            .where(Product.active == True, Product.game == game)
+            .where(Product.active == True)
             .group_by(Product.category)
         )).all()
-        counts = {name: int(count) for name, count in rows}
-        saved = (await s.scalars(
-            select(ProductCategory.name).where(ProductCategory.game == game).order_by(ProductCategory.name)
-        )).all()
+        counts={str(name):int(count) for name,count in rows}
+        saved=(await s.scalars(select(ProductCategory.name).order_by(ProductCategory.name))).all()
         for name in saved:
-            counts.setdefault(name, 0)
-        return [{"name": name, "count": counts[name]} for name in sorted(counts)]
+            counts.setdefault(name,0)
+        return [{"name":name,"count":counts[name]} for name in sorted(counts,key=lambda x:x.casefold())]
 
 
 async def create_category_admin(name, game="Free Fire"):
@@ -459,11 +443,9 @@ async def create_category_admin(name, game="Free Fire"):
     async with Session() as s:
         async with s.begin():
             exists=await s.scalar(select(func.count(ProductCategory.name)).where(
-                ProductCategory.game == game,
                 func.lower(func.trim(ProductCategory.name)) == name.casefold()
             ))
             product_exists=await s.scalar(select(func.count(Product.id)).where(
-                Product.game == game,
                 func.lower(func.trim(Product.category)) == name.casefold()
             ))
             if exists or product_exists: return False
@@ -1804,7 +1786,7 @@ async def admin_all_products():
             by_product.setdefault(pl.product_id,[]).append({"id":pl.id,"duration":pl.duration,"pid":pl.adminshops_pid,
                 "user_price":float(pl.price_inr or 0),"seller_price":float(pl.seller_price_inr or 0),"reseller_price":float(pl.reseller_price_inr or 0),
                 "available":counts.get("AVAILABLE",0),"sold":counts.get("SOLD",0),"expired":counts.get("EXPIRED",0)})
-        return [{"id":p.id,"name":p.name,"category":p.category,"game":p.game,"listing_source":p.listing_source,"active":p.active,"maintenance":bool(p.maintenance),"plans":by_product.get(p.id,[])} for p in rows]
+        return [{"id":p.id,"name":p.name,"category":p.category,"listing_source":p.listing_source,"active":p.active,"maintenance":bool(p.maintenance),"plans":by_product.get(p.id,[])} for p in rows]
 
 async def admin_all_plans(product_id):
     async with Session() as s:
@@ -1863,38 +1845,32 @@ async def migrate_nonroot_category_name():
     return True
 
 
-async def rename_category_admin(old_name, new_name, game="Free Fire"):
+async def rename_category_admin(old_name, new_name, game=None):
     new_name=(new_name or "").strip()
-    game=(game or "").strip()
-    if not new_name or len(new_name)>100 or not game:return False
-    if new_name.casefold()==str(old_name).strip().casefold():return True
+    old_name=str(old_name or "").strip()
+    if not old_name or not new_name or len(new_name)>100:return False
+    if new_name.casefold()==old_name.casefold():return True
     async with Session() as s:
         async with s.begin():
-            rows=(await s.scalars(select(Product).where(
-                Product.game==game,
-                func.lower(func.trim(Product.category))==str(old_name).strip().casefold()
-            ))).all()
-            category=await s.get(ProductCategory,(game,old_name))
-            if not rows and not category:return False
-            collision=await s.scalar(select(func.count(ProductCategory.name)).where(
-                ProductCategory.game==game,
-                func.lower(func.trim(ProductCategory.name))==new_name.casefold()
-            ))
-            product_collision=await s.scalar(select(func.count(Product.id)).where(
-                Product.game==game,
-                func.lower(func.trim(Product.category))==new_name.casefold()
-            ))
+            rows=(await s.scalars(select(Product).where(func.lower(func.trim(Product.category))==old_name.casefold()))).all()
+            categories=(await s.scalars(select(ProductCategory).where(func.lower(func.trim(ProductCategory.name))==old_name.casefold()))).all()
+            if not rows and not categories:return False
+            collision=await s.scalar(select(func.count(ProductCategory.name)).where(func.lower(func.trim(ProductCategory.name))==new_name.casefold()))
+            product_collision=await s.scalar(select(func.count(Product.id)).where(func.lower(func.trim(Product.category))==new_name.casefold()))
             if collision or product_collision:return False
             for product in rows: product.category=new_name
-            if category: await s.delete(category)
-            s.add(ProductCategory(game=game,name=new_name))
+            games={c.game for c in categories}
+            for category in categories: await s.delete(category)
+            for game_name in games or {"Free Fire"}:
+                s.add(ProductCategory(game=game_name,name=new_name))
         return True
 
 
-async def category_products_admin(name, game="Free Fire"):
+
+async def category_products_admin(name, game=None):
     async with Session() as s:
         return int(await s.scalar(select(func.count(Product.id)).where(
-            Product.game==game, func.lower(func.trim(Product.category))==str(name).strip().casefold(), Product.active==True
+            func.lower(func.trim(Product.category))==str(name).strip().casefold(), Product.active==True
         )) or 0)
 
 
@@ -1930,30 +1906,23 @@ async def delete_coupon(code):
         if not c:return False
         await s.delete(c);await s.commit();return True
 
-async def delete_category_admin(name, game="Free Fire"):
-    """Delete only one game's category and its products; preserve detached order history."""
+async def delete_category_admin(name, game=None):
+    """Delete a category globally across legacy game partitions; preserve detached order history."""
     async with Session() as s:
         async with s.begin():
-            category=await s.get(ProductCategory,(game,name))
-            normalized_name = str(name or "").strip().casefold()
-            products=(await s.scalars(
-                select(Product).where(
-                    Product.game==game,
-                    func.lower(func.trim(Product.category)) == normalized_name
-                ).with_for_update()
-            )).all()
+            normalized_name=str(name or "").strip().casefold()
+            categories=(await s.scalars(select(ProductCategory).where(func.lower(func.trim(ProductCategory.name))==normalized_name))).all()
+            products=(await s.scalars(select(Product).where(func.lower(func.trim(Product.category))==normalized_name).with_for_update())).all()
             product_ids=[p.id for p in products]
-            if not category and not product_ids:
-                return 0
+            if not categories and not product_ids:return 0
             if product_ids:
                 plan_ids=list((await s.scalars(select(ProductPlan.id).where(ProductPlan.product_id.in_(product_ids)))).all())
-                await s.execute(update(Order).where(or_(Order.product_id.in_(product_ids), Order.plan_id.in_(plan_ids or [-1]))).values(product_id=None,plan_id=None))
+                await s.execute(update(Order).where(or_(Order.product_id.in_(product_ids),Order.plan_id.in_(plan_ids or [-1]))).values(product_id=None,plan_id=None))
                 await s.execute(delete(KeyStock).where(KeyStock.product_id.in_(product_ids)))
                 await s.execute(delete(ProductPlan).where(ProductPlan.product_id.in_(product_ids)))
                 await s.execute(delete(Product).where(Product.id.in_(product_ids)))
-            if category:
-                await s.delete(category)
-            return len(product_ids)+(1 if category else 0)
+            for category in categories: await s.delete(category)
+            return len(product_ids)+len(categories)
 
 
 async def delete_product_admin(product_id):
@@ -1987,7 +1956,7 @@ async def central_manager_inventory(limit=1000):
             .join(Product, Product.id==KeyStock.product_id)
             .outerjoin(ProductPlan, ProductPlan.id==KeyStock.plan_id)
             .order_by(KeyStock.id.desc()).limit(max(1,min(int(limit),5000))))).all()
-        return [{"key_id":k.id,"product_id":p.id,"product_name":p.name,"game":p.game,"category":p.category,
+        return [{"key_id":k.id,"product_id":p.id,"product_name":p.name,"category":p.category,
             "plan_id":pl.id if pl else None,"duration":pl.duration if pl else "Unassigned",
             "pid":pl.adminshops_pid if pl else None,"key_text":k.key_text,"status":k.status,
             "order_id":k.order_id,"created_at":k.created_at.isoformat() if k.created_at else None} for k,p,pl in rows]
@@ -2010,15 +1979,14 @@ async def central_manager_set_role(user_id, role):
         u.is_reseller=(role=="reseller")
         await s.commit();return True
 
-async def central_manager_move_products(product_ids, game, category):
+async def central_manager_move_products(product_ids, game=None, category=None):
     ids=sorted({int(x) for x in product_ids})
-    game=str(game or "").strip(); category=str(category or "").strip()
-    if not ids or not game or not category or len(game)>80 or len(category)>100: raise ValueError("Select products, game and category")
+    category=str(category or "").strip()
+    if not ids or not category or len(category)>100: raise ValueError("Select products and a category")
     async with Session() as s:
         async with s.begin():
-            await s.execute(text("INSERT INTO games(name,active) VALUES (:game,TRUE) ON CONFLICT(name) DO UPDATE SET active=TRUE"),{"game":game})
-            await s.execute(text("INSERT INTO product_categories(game,name) VALUES (:game,:category) ON CONFLICT DO NOTHING"),{"game":game,"category":category})
-            result=await s.execute(update(Product).where(Product.id.in_(ids)).values(game=game,category=category))
+            await s.execute(text("INSERT INTO product_categories(game,name) VALUES ('Free Fire',:category) ON CONFLICT DO NOTHING"),{"category":category})
+            result=await s.execute(update(Product).where(Product.id.in_(ids)).values(category=category))
             return int(result.rowcount or 0)
 
 async def stock_export(plan_id, status='AVAILABLE', limit=5000):

@@ -5,6 +5,7 @@ ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.
 PANELPAY_API_KEY = os.getenv("PANELPAY_API_KEY", "").strip()
 PANELPAY_API_URL = os.getenv("PANELPAY_API_URL", "https://panlpe-production.up.railway.app").strip().rstrip("/")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+CENTRAL_MANAGER_API_KEY = os.getenv("CENTRAL_MANAGER_API_KEY", "").strip()
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is required")

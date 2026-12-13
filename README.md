@@ -18,6 +18,15 @@ Optional:
 - `CENTRAL_MANAGER_API_KEY` — shared secret for the Central Manager website
 - `DB_SSL` (default `require`) and `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_POOL_RECYCLE`
 
+
+## Connect to your existing Panel Army Central Manager
+
+Maddy X Store uses the same external-bot receiver contract as the Panel Army bot. The bot exposes authenticated `/central-manager/*` endpoints for connection verification, supplier catalog preview/import, category and product management, plans, local stock, and Seller/Reseller roles. It reports `catalog_mode: category_product_plan`; legacy game values are ignored and are not selectable in this shop.
+
+To connect it to the already-deployed Central Manager, set a strong, private `CENTRAL_MANAGER_API_KEY` in this bot's Railway variables. In the existing Central Manager, use **Connect a bot** and enter this bot's public HTTPS Railway URL plus that exact key. Do not deploy or replace another Central Manager, and do not change its existing database, hosting, or license-manager component for this bot connection. The Central Manager verifies the bot through `GET /central-manager/capabilities` before saving it.
+
+This package's `central-manager/` directory is retained as supplied and is not required to be redeployed for connecting this bot to your existing hosted Central Manager.
+
 ## Payment flow
 
 Product purchases, reseller reactivation top-ups and wallet deposits use PanelPay dynamic UPI orders. The bot creates an order through PanelPay, builds a QR from the returned UPI link, and verifies payment by calling PanelPay's order-status endpoint. A payment is fulfilled only after the provider reports `paid` and the returned order ID and exact INR amount match the local order. The database stores the PanelPay order ID with a unique index, and fulfillment/wallet-credit functions use row locks and unique transaction references to prevent duplicate delivery or credit.
@@ -39,4 +48,4 @@ Live provider transactions and Railway deployment cannot be tested from this bui
 
 ## Features
 
-This build retains the supplied Panel Army project feature set, including game/category/product/plan catalog, local stock and key management, user/seller/reseller roles, role-based prices, wallet, referral rewards, coupons, broadcast tools, admin dashboards and logs, order/refund/payment reconciliation, AdminShops API-backed products and Guild Glory flows, and the separate Central Manager dashboard/backend. Customer-facing branding is Maddy X Store.
+This build retains the supplied Panel Army project feature set, including category/product/plan catalog, local stock and key management, user/seller/reseller roles, role-based prices, wallet, referral rewards, coupons, broadcast tools, admin dashboards and logs, order/refund/payment reconciliation, AdminShops API-backed products and Guild Glory flows, and the separate Central Manager dashboard/backend. Customer-facing branding is Maddy X Store.
