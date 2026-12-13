@@ -10,8 +10,9 @@ if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is required")
 if not PANELPAY_API_KEY:
     raise RuntimeError("PANELPAY_API_KEY is required")
+if not PANELPAY_API_URL.startswith("https://"):
+    raise RuntimeError("PANELPAY_API_URL must be a public HTTPS URL")
 if not PUBLIC_BASE_URL or not PUBLIC_BASE_URL.startswith("https://"):
     raise RuntimeError("PUBLIC_BASE_URL is required (public HTTPS Railway domain)")
 
-# Optional separate bot used only for private admin notifications.
 ADMIN_NOTIFICATION_BOT_TOKEN = os.getenv("ADMIN_NOTIFICATION_BOT_TOKEN", "").strip()

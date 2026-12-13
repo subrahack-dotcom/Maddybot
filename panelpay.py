@@ -1,4 +1,4 @@
-"""PanelPay REST API client for Maddy X Shop."""
+"""PanelPay REST API client for Maddy X Store."""
 import asyncio
 import io
 import re
@@ -54,7 +54,7 @@ async def create_qr(amount: float, customer_name: str = "Customer", customer_pho
     amount = round(float(amount), 2)
     if amount <= 0:
         raise ValueError("Payment amount must be greater than zero")
-    reference = re.sub(r"[^A-Za-z0-9_-]", "_", str(note or "MaddyXShop"))[:64]
+    reference = re.sub(r"[^A-Za-z0-9_-]", "_", str(note or "MaddyXStore"))[:64]
     data = await _request("POST", "/api/public/v1/orders", json={"amount": f"{amount:.2f}", "order_reference": reference})
     order_id = str(data.get("id") or "")
     upi_link = str(data.get("upi_link") or "")
@@ -65,7 +65,7 @@ async def create_qr(amount: float, customer_name: str = "Customer", customer_pho
     if not re.fullmatch(r"ord_[A-Za-z0-9_-]{1,40}", order_id) or not upi_link.startswith("upi://pay?"):
         raise RuntimeError("PanelPay response is missing a valid order ID or UPI payment link")
     if abs(returned_amount - amount) >= 0.005:
-        raise RuntimeError("PanelPay returned an amount that does not match the Maddy X Shop order")
+        raise RuntimeError("PanelPay returned an amount that does not match the Maddy X Store order")
     qr = qrcode.make(upi_link)
     output = io.BytesIO()
     qr.save(output, format="PNG")

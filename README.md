@@ -1,85 +1,42 @@
-# Maddy X Shop Store
+# Maddy X Store
 
-Telegram storefront built with Python, aiogram and PostgreSQL.
+Telegram storefront based on the supplied Panel Army feature set, rebranded as Maddy X Store and using PanelPay for all new UPI payments. Built with Python, aiogram and PostgreSQL.
 
 ## Railway environment variables
 
 Required:
-- `BOT_TOKEN`
-- `ADMIN_IDS`
-- `DATABASE_URL`
-- `PANELPAY_API_KEY`
+- `BOT_TOKEN` — Telegram shop bot token
+- `ADMIN_IDS` — comma-separated numeric Telegram admin IDs
+- `DATABASE_URL` — PostgreSQL connection string
+- `PANELPAY_API_KEY` — API key generated from your PanelPay account
+- `PANELPAY_API_URL` — default `https://panlpe-production.up.railway.app`
 - `PUBLIC_BASE_URL` — public HTTPS Railway domain, without a trailing slash
-- `ADMINSHOPS_API_TOKEN` — required for API-backed plans and Central Manager catalog fetching
-- `CENTRAL_MANAGER_API_KEY` — optional shared secret used by the separate Central Manager website to connect to this bot
+- `ADMINSHOPS_API_TOKEN` — required for API-backed plans and catalog fetching
 
-Optional PostgreSQL pool tuning:
-- `DB_POOL_SIZE` (default 5)
-- `DB_MAX_OVERFLOW` (default 5)
-- `DB_POOL_TIMEOUT` (default 8)
-- `DB_POOL_RECYCLE` (default 1800)
-- `DB_SSL` (default `require`)
+Optional:
+- `ADMIN_NOTIFICATION_BOT_TOKEN` — separate send-only admin notification bot
+- `CENTRAL_MANAGER_API_KEY` — shared secret for the Central Manager website
+- `DB_SSL` (default `require`) and `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_POOL_RECYCLE`
 
 ## Payment flow
 
-Product purchases and wallet top-ups use PanelPay UPI QR orders. The bot creates an order through the PanelPay merchant REST API, generates a Telegram-ready QR image from the returned UPI payment link, and polls the authenticated order-status endpoint. The bot only fulfills an order when PanelPay reports `paid` and the provider order ID and exact INR amount match. PanelPay orders expire after 15 minutes. Database locks and unique wallet transaction references protect against duplicate delivery or wallet credit.
+Product purchases, reseller reactivation top-ups and wallet deposits use PanelPay dynamic UPI orders. The bot creates an order through PanelPay, builds a QR from the returned UPI link, and verifies payment by calling PanelPay's order-status endpoint. A payment is fulfilled only after the provider reports `paid` and the returned order ID and exact INR amount match the local order. The database stores the PanelPay order ID with a unique index, and fulfillment/wallet-credit functions use row locks and unique transaction references to prevent duplicate delivery or credit.
 
-Set these Railway variables:
-- `PANELPAY_API_KEY` — API key generated in the PanelPay merchant dashboard.
-- `PANELPAY_API_URL` — PanelPay API server URL; default: `https://panlpe-production.up.railway.app`.
+PanelPay API base URL: `https://panlpe-production.up.railway.app`
+Order creation: `POST /api/public/v1/orders`
+Order verification: `GET /api/public/v1/orders/{order_id}`
 
-No payment webhook URL is required for this bot integration; status is checked using `GET /api/public/v1/orders/{order_id}`.
+No FamGateway webhook is required. This build uses server-to-server PanelPay order-status verification and startup recovery for pending orders. Existing legacy FamGateway order IDs/records are retained as history only; new orders use PanelPay.
 
 ## Deploy
 
-1. Replace the old project files with the contents of this ZIP.
-2. Set the required environment variables in Railway. Remove unused `CASHFREE_*` variables from Railway if any remain; this build does not read them.
-3. Keep your existing PostgreSQL `DATABASE_URL`; do not reset or delete the database.
-4. Configure `PANELPAY_API_KEY` and `PANELPAY_API_URL` in Railway Variables.
-5. Deploy and make a small real payment test. Confirm that funds reach the intended receiving account and the bot fulfills the order once.
+1. Upload the contents of this project to Railway.
+2. Set the environment variables above.
+3. Keep the PostgreSQL database and do not reset it. Startup migrations are additive and preserve existing data.
+4. Deploy, then test one small product purchase and one wallet top-up. Confirm the correct receiving account gets the funds and that each order is fulfilled once.
 
-The startup migration adds a dedicated `panelpay_order_id` column and unique index without deleting existing order or inventory records. The old FamGateway order-ID column and Cashfree payment-link column remain only for historical database compatibility; this build contains no active FamGateway or Cashfree checkout integration.
+Live provider transactions and Railway deployment cannot be tested from this build environment. Never share your API key, bot token or database URL.
 
-## Important
+## Features
 
-Live PanelPay merchant access, Railway deployment, Telegram delivery and real-money transactions cannot be tested from this build environment. Confirm the provider's terms and that your product category is permitted before accepting payments. Never share your API key, bot token or database URL.
-
-## Private admin notification bot (optional)
-
-1. Create a separate Telegram bot with @BotFather.
-2. Add its token to Railway as `ADMIN_NOTIFICATION_BOT_TOKEN`.
-3. Keep the existing `ADMIN_IDS` variable set to the numeric Telegram IDs of admins only.
-4. Each admin must open the new notification bot and press **Start** once.
-
-The notification bot is send-only and sends operational alerts only to IDs in `ADMIN_IDS`. It does not poll updates or send notifications to users who start it. If the token is omitted, the shop bot continues to run normally and these separate-bot alerts stay disabled.
-
-Notification improvements in this build:
-- Sends a startup/online alert after the notification bot token is validated.
-- Adds an India Standard Time timestamp to operational alerts.
-- Retries temporary Telegram network/server/rate-limit delivery errors up to 3 attempts; permanent errors (for example, an admin has not pressed Start) are logged without blocking checkout or payment processing.
-- Suppresses duplicate copies of the same event per admin while the process remains running. This lightweight deduplication cache is in-memory and resets after a Railway restart.
-- Separates successful wallet top-up alerts from ordinary payment-success alerts.
-- Routes AdminShops delivery-failure/pending alerts through the dedicated notification bot rather than sending a second copy from the customer-facing shop bot.
-
-Phone verification accepts international Telegram contact numbers (7–15 digits). Existing Indian numbers remain stored in their legacy 10-digit format; the phone column is widened additively without deleting existing values.
-
-
-## Seller / reseller roles
-
-- User, Seller and Reseller prices are stored separately per plan.
-- Existing `is_reseller` accounts remain resellers; the additive migration adds `is_seller` without changing existing users.
-- Seller and Reseller registration fees and wallet cashback percentages are configurable from Admin → Settings. Defaults are ₹100 fee / 80% cashback for each role until changed.
-- Role upgrade charges the gross configured fee and credits cashback in the same database transaction, with unique wallet ledger references to prevent duplicate processing.
-
-## Guild Glory
-
-- Plans marked `needs_guild_id` ask the customer for a numeric Guild ID in the Maddy X Shop bot.
-- The Guild ID is validated before payment; quantity is fixed to one.
-- The bot submits the Guild ID with the generation request, tracks the launch status, and credits the full order amount to the customer's wallet only after the provider reports a failed launch with `refunded: true`.
-- Customer messages use Maddy X Shop branding and do not expose supplier names, API URLs, tokens, PIDs or backend response details.
-
-## Maddy X Shop Central Manager (separate website)
-
-The `central-manager/` folder contains a React dashboard and Node.js API for managing independently hosted bots. Deploy `central-manager/backend` to Railway and `central-manager/frontend` to Vercel; follow `central-manager/README.md`. Add `CENTRAL_MANAGER_API_KEY` to this bot's Railway variables, then connect it using the bot's public HTTPS base URL and that secret key. The website stores bot secrets encrypted and asks each bot's own server to fetch and apply catalog changes.
-
-The first completed receiver adapter is Maddy X Shop. Other bots must implement the API contract in `central-manager/EXTERNAL_BOT_INTEGRATION.md` with a database-specific adapter before they can be connected.
+This build retains the supplied Panel Army project feature set, including game/category/product/plan catalog, local stock and key management, user/seller/reseller roles, role-based prices, wallet, referral rewards, coupons, broadcast tools, admin dashboards and logs, order/refund/payment reconciliation, AdminShops API-backed products and Guild Glory flows, and the separate Central Manager dashboard/backend. Customer-facing branding is Maddy X Store.

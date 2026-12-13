@@ -45,7 +45,7 @@ engine = create_async_engine(
     pool_use_lifo=True,
     connect_args={
         "ssl": ("require" if os.getenv("DB_SSL", "require").lower() not in ("0", "false", "disable", "off") else False),
-        "server_settings": {"application_name": "panel-army-bot"},
+        "server_settings": {"application_name": "maddy-x-store-bot"},
         # Also disable asyncpg's own statement cache. Together with the
         # SQLAlchemy setting above, this prevents InvalidCachedStatementError
         # after additive DB migrations or external schema changes.
@@ -188,8 +188,8 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)
     key_text: Mapped[str | None] = mapped_column(Text)
     cashfree_payment_link: Mapped[str | None] = mapped_column(Text)  # retained for legacy order history
-    famgateway_order_id: Mapped[str | None] = mapped_column(String(80))  # retained for historical FamGateway orders
-    panelpay_order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    famgateway_order_id: Mapped[str | None] = mapped_column(String(80))  # legacy history only
+    panelpay_order_id: Mapped[str | None] = mapped_column(String(80))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     request_token: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -323,10 +323,52 @@ async def get_or_create_user(user_id, username, full_name):
         await s.commit()
         return created
 
+async def _effective_role_for_user(session, user):
+    """Resolve active benefits from permanent role ownership and current wallet balance."""
+    if not user:
+        return "user"
+    settings = {
+        row.key: row.value
+        for row in (await session.scalars(
+            select(BotSetting).where(BotSetting.key.in_(
+                ("seller_min_wallet_balance", "reseller_min_wallet_balance")
+            ))
+        )).all()
+    }
+    try:
+        seller_min = max(0.0, float(settings.get("seller_min_wallet_balance", 0) or 0))
+        reseller_min = max(0.0, float(settings.get("reseller_min_wallet_balance", 0) or 0))
+        balance = float(user.wallet_balance or 0)
+    except (TypeError, ValueError):
+        seller_min = reseller_min = balance = 0.0
+    if user.is_seller:
+        if balance >= max(seller_min, reseller_min):
+            return "seller"
+        if balance >= reseller_min:
+            return "reseller"
+        return "user"
+    if user.is_reseller and balance >= reseller_min:
+        return "reseller"
+    return "user"
+
+
 async def get_user(user_id):
     async with Session() as s:
         u = await s.get(User, user_id)
-        return {"user_id":u.user_id,"username":u.username,"full_name":u.full_name,"created_at":u.created_at,"wallet_balance":float(u.wallet_balance or 0),"is_reseller":u.is_reseller,"is_seller":u.is_seller,"is_banned":u.is_banned,"phone":u.phone} if u else None
+        if not u:
+            return None
+        balance = float(u.wallet_balance or 0)
+        effective_role = await _effective_role_for_user(s, u)
+        return {
+            "user_id":u.user_id,"username":u.username,"full_name":u.full_name,
+            "created_at":u.created_at,"wallet_balance":balance,
+            # is_* fields retain permanent ownership for admin/history compatibility.
+            "is_reseller":bool(u.is_reseller),"is_seller":bool(u.is_seller),
+            "has_reseller_role":bool(u.is_reseller),"has_seller_role":bool(u.is_seller),
+            "effective_role":effective_role,
+            "is_banned":u.is_banned,"phone":u.phone
+        }
+
 
 async def is_user_banned(user_id):
     async with Session() as s:
@@ -549,7 +591,8 @@ async def create_order(user_id, plan_id, amount, quantity=1, payment_method="PAN
     if pl.get("maintenance"): raise ValueError(f"{pl['product_name']} is under maintenance")
     if pl.get("needs_guild_id") and not (guild_id and str(guild_id).isdigit()): raise ValueError("A valid Guild ID is required")
     if pl.get("needs_guild_id") and int(quantity) != 1: raise ValueError("Guild Glory orders must have quantity 1")
-    expected_unit=(pl['reseller_price_inr'] if user.get('is_reseller') else (pl.get('seller_price_inr') if user.get('is_seller') else pl['price_inr']))
+    effective_role=user.get('effective_role') or ('seller' if user.get('is_seller') else ('reseller' if user.get('is_reseller') else 'user'))
+    expected_unit=(pl['reseller_price_inr'] if effective_role=='reseller' else (pl.get('seller_price_inr') if effective_role=='seller' else pl['price_inr']))
     if not math.isfinite(float(expected_unit or 0)) or float(expected_unit or 0) <= 0:
         raise ValueError("Price is not set for your account type")
     expected=round(float(expected_unit)*int(quantity),2)
@@ -565,42 +608,27 @@ async def create_order(user_id, plan_id, amount, quantity=1, payment_method="PAN
 async def get_order(order_id):
     async with Session() as s:
         o=await s.get(Order,order_id)
-        return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,"duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,"payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"panelpay_order_id":o.panelpay_order_id or o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state} if o else None
-
-async def set_famgateway_order_id(order_id, famgateway_order_id):
-    async with Session() as s:
-        async with s.begin():
-            o=await s.scalar(select(Order).where(Order.order_id==order_id).with_for_update())
-            if not o: raise ValueError("Panel Army order not found")
-            o.famgateway_order_id=str(famgateway_order_id)
-            o.expires_at=datetime.now(timezone.utc)+timedelta(minutes=5)
-
-async def get_order_by_famgateway_id(famgateway_order_id):
-    async with Session() as s:
-        o=await s.scalar(select(Order).where(Order.famgateway_order_id==str(famgateway_order_id)))
-        if not o:return None
-        return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,
-                "duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,
-                "payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"panelpay_order_id":o.panelpay_order_id or o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note}
-
+        return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,"duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,"payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"panelpay_order_id":o.panelpay_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state} if o else None
 
 async def set_panelpay_order_id(order_id, panelpay_order_id):
-    """Store PanelPay ID in its dedicated indexed column; QR expires after 15 minutes."""
+    """Persist the PanelPay provider order ID and its 15-minute expiry."""
     async with Session() as s:
         async with s.begin():
             o=await s.scalar(select(Order).where(Order.order_id==order_id).with_for_update())
-            if not o: raise ValueError("Maddy X Shop order not found")
+            if not o: raise ValueError("Maddy X Store order not found")
             o.panelpay_order_id=str(panelpay_order_id)
             o.expires_at=datetime.now(timezone.utc)+timedelta(minutes=15)
 
-
 async def get_order_by_panelpay_id(panelpay_order_id):
     async with Session() as s:
-        o=await s.scalar(select(Order).where((Order.panelpay_order_id==str(panelpay_order_id)) | (Order.famgateway_order_id==str(panelpay_order_id))))
+        o=await s.scalar(select(Order).where(Order.panelpay_order_id==str(panelpay_order_id)))
         if not o:return None
         return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,
                 "duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,
-                "payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"panelpay_order_id":o.panelpay_order_id or o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note}
+                "payment_method":o.payment_method,"panelpay_order_id":o.panelpay_order_id,"created_at":o.created_at,
+                "expires_at":o.expires_at,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,
+                "adminshops_launch_state":o.adminshops_launch_state,"adminshops_request_key":o.adminshops_request_key,
+                "adminshops_note":o.adminshops_note}
 
 async def expire_order(order_id):
     async with Session() as s:
@@ -634,7 +662,8 @@ async def pay_wallet(user_id, plan_id, quantity=1, idempotency_token=None, guild
                 raise ValueError(f"{product.name} is under maintenance")
             if pl.needs_guild_id and (not guild_id or not str(guild_id).isdigit() or int(quantity) != 1):
                 raise ValueError("A valid Guild ID is required; Guild Glory quantity must be 1")
-            unit_price=float(pl.reseller_price_inr if u.is_reseller else (pl.seller_price_inr if u.is_seller else pl.price_inr))
+            effective_role=await _effective_role_for_user(s,u)
+            unit_price=float(pl.reseller_price_inr if effective_role=='reseller' else (pl.seller_price_inr if effective_role=='seller' else pl.price_inr))
             amount=round(unit_price*quantity,2)
             if not math.isfinite(unit_price) or not math.isfinite(amount) or amount <= 0:
                 raise ValueError("Price is not set for your account type")
@@ -674,7 +703,7 @@ async def fulfill_paid_order(order_id):
             order=await s.scalar(select(Order).where(Order.order_id==order_id).with_for_update())
             if not order:return None
             # Idempotency: never return a previously delivered key on a repeated
-            # PanelPay order-status check. Concurrent duplicate callbacks can
+            # PanelPay status check. Concurrent duplicate callbacks can
             # both read PENDING before this row lock; the second must not resend.
             if order.status=="PAID":return {"key_text":None,"user_id":order.user_id,"already_paid":True}
             if order.status not in ("PENDING","EXPIRED"):return None
@@ -1140,7 +1169,7 @@ async def list_orders(user_id):
     async with Session() as s:
         stmt=(select(Order, Product.name).outerjoin(Product, Product.id==Order.product_id).where(
             Order.user_id==user_id,
-            Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")),
+            Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")),
             Order.status=="PAID",
             or_(Order.key_text!="",Order.guild_id.is_not(None)),
         ).order_by(Order.created_at.desc()).limit(30))
@@ -1149,7 +1178,10 @@ async def list_orders(user_id):
 
 async def create_topup_order(user_id, amount, payment_method="PANELPAY_TOPUP"):
     amount = round(float(amount), 2)
-    if amount < 10 or amount > 50000:
+    if payment_method == "REACTIVATION_TOPUP":
+        if amount <= 0 or amount > 50000:
+            raise ValueError("Reactivation top-up amount must be greater than ₹0 and at most ₹50,000")
+    elif amount < 10 or amount > 50000:
         raise ValueError("Top-up amount must be between ₹10 and ₹50,000")
     order_id="PA-TOPUP-"+secrets.token_hex(7).upper()
     async with Session() as s:
@@ -1161,7 +1193,7 @@ async def fulfill_wallet_topup(order_id):
     async with Session() as s:
         async with s.begin():
             o=await s.scalar(select(Order).where(Order.order_id==order_id).with_for_update())
-            if not o or o.payment_method not in ("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP"): return None
+            if not o or o.payment_method not in ("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP"): return None
             if o.status=="PAID": return {"credited":False,"user_id":o.user_id,"amount":float(o.amount_inr)}
             if o.status not in ("PENDING","EXPIRED"): return None
             u=await s.scalar(select(User).where(User.user_id==o.user_id).with_for_update())
@@ -1177,12 +1209,57 @@ async def fulfill_wallet_topup(order_id):
 
 async def user_order_stats(user_id):
     async with Session() as s:
-        count=int(await s.scalar(select(func.count(Order.order_id)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
-        spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
+        count=int(await s.scalar(select(func.count(Order.order_id)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")))) or 0)
+        spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")))) or 0)
         return {"orders":count,"spent":spent}
 
 
-async def preview_adminshops_catalog_products(products, game="Free Fire", selected_ids=None):
+async def role_dashboard_stats(user_id, role):
+    """INR-only lifetime and current-month paid order stats for a reseller or seller."""
+    role=str(role or "").lower()
+    if role not in {"reseller", "seller"}: raise ValueError("Invalid dashboard role")
+    india_tz=timezone(timedelta(hours=5, minutes=30))
+    now=datetime.now(india_tz)
+    month_local=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+    month_start_utc=month_local.astimezone(timezone.utc)
+    paid_filter=(Order.user_id==int(user_id), Order.status=="PAID", Order.payment_method.notin_(("TOPUP","PANELPAY_TOPUP","REACTIVATION_TOPUP")))
+    async with Session() as s:
+        user=await s.get(User,int(user_id))
+        if not user: raise ValueError("User not found")
+        total_orders=int(await s.scalar(select(func.count(Order.order_id)).where(*paid_filter)) or 0)
+        total_spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(*paid_filter)) or 0)
+        month_filter=(*paid_filter, Order.paid_at>=month_start_utc)
+        month_orders=int(await s.scalar(select(func.count(Order.order_id)).where(*month_filter)) or 0)
+        month_spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(*month_filter)) or 0)
+        upi_spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(*paid_filter, Order.payment_method!="WALLET")) or 0)
+        month_upi=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(*month_filter, Order.payment_method!="WALLET")) or 0)
+        # Estimate savings against the standard customer price using each order's plan.
+        base_expr=func.greatest((ProductPlan.price_inr - (Order.amount_inr / func.nullif(Order.quantity,0))) * Order.quantity, 0)
+        saved=float(await s.scalar(select(func.coalesce(func.sum(base_expr),0)).select_from(Order).join(ProductPlan,ProductPlan.id==Order.plan_id).where(*paid_filter)) or 0)
+        special_price_count=int(await s.scalar(select(func.count(ProductPlan.id)).where(ProductPlan.active==True, ProductPlan.reseller_price_inr>0 if role=="reseller" else ProductPlan.seller_price_inr>0)) or 0)
+        return {"orders":total_orders,"upi":round(upi_spent,2),"balance":round(float(user.wallet_balance or 0),2),"total":round(total_spent,2),"saved":round(saved,2),"month_orders":month_orders,"month_upi":round(month_upi,2),"month_total":round(month_spent,2),"special_prices":special_price_count}
+
+
+def _adminshops_role_prices(item, price_sources=None, price_adjustments=None):
+    """Resolve each local role price from a selectable supplier field plus INR adjustment."""
+    sources = price_sources or {}
+    adjustments = price_adjustments or {}
+    field_map = {"price": "price", "userprice": "default_user_price", "reseller_price": "default_reseller_price"}
+    defaults = {"normal": "userprice", "seller": "price", "reseller": "reseller_price"}
+    result = {}
+    for role, output_key in (("user", "normal"), ("seller", "seller"), ("reseller", "reseller")):
+        source = sources.get(role, defaults[output_key])
+        if source not in field_map:
+            source = defaults[output_key]
+        raw = item.get(field_map[source])
+        base = float(raw if raw not in (None, "") else 0)
+        delta_raw = adjustments.get(role, 0)
+        delta = 0.0 if delta_raw in (None, "") else float(delta_raw)
+        result[output_key] = round(max(0.0, base + delta), 2)
+    return result
+
+
+async def preview_adminshops_catalog_products(products, game="Free Fire", selected_ids=None, price_sources=None, price_adjustments=None):
     """Read-only preview of API inserts/updates and protected manual conflicts."""
     selected={str(x) for x in selected_ids} if selected_ids is not None else None
     grouped={}
@@ -1202,12 +1279,12 @@ async def preview_adminshops_catalog_products(products, game="Free Fire", select
             if existing and str(existing.listing_source or "MANUAL").upper()!="API":
                 summary["skipped_manual_products"].append(name); continue
             category=existing.category if existing else _infer_adminshops_category(items[0])
-            product_info={"product_name":name,"category":category,"needs_guild_id":any(bool(x.get("needs_guild_id") or "GLORY" in name.upper()) for x in items),"plans":[]}
+            product_info={"product_name":name,"category":category,"maintenance":any(x.get("disabled") is True for x in items),"needs_guild_id":any(bool(x.get("needs_guild_id") or "GLORY" in name.upper()) for x in items),"plans":[]}
             has_new=False
             for item in items:
                 pid=str(item.get("product_id")); duration=str(item.get("duration") or "").strip()
                 try:
-                    prices={"normal":float(item.get("default_user_price") or 0),"seller":float(item.get("price") or 0),"reseller":float(item.get("default_reseller_price") or 0)}
+                    prices=_adminshops_role_prices(item, price_sources, price_adjustments)
                 except (TypeError,ValueError): continue
                 if not all(math.isfinite(v) and 0<=v<=500000 for v in prices.values()): continue
                 plan=(await s.scalars(select(ProductPlan).where(ProductPlan.adminshops_pid==pid))).first()
@@ -1232,7 +1309,7 @@ async def preview_adminshops_catalog_products(products, game="Free Fire", select
             if product_info["plans"]: summary["products"].append(product_info)
     return summary
 
-async def import_adminshops_catalog_products(products, game="Free Fire", selected_ids=None):
+async def import_adminshops_catalog_products(products, game="Free Fire", selected_ids=None, price_sources=None, price_adjustments=None):
     """Import API products without touching manual catalogue rows, keys or stock.
 
     Existing API-owned PIDs refresh their INR role prices and Guild ID flag.
@@ -1258,13 +1335,17 @@ async def import_adminshops_catalog_products(products, game="Free Fire", selecte
                     result["skipped_products"].append(name); continue
                 created_for_product=0
                 updated_for_product=0
+                api_maintenance=any(item.get("disabled") is True for item in items)
+                if existing is not None and str(existing.listing_source or "MANUAL").upper()=="API":
+                    existing.maintenance=api_maintenance
                 for item in items:
                     pid=str(item.get("product_id"))
                     duration=str(item.get("duration") or "").strip()
                     try:
-                        normal=float(item.get("default_user_price") or 0)
-                        seller=float(item.get("price") or 0)
-                        reseller=float(item.get("default_reseller_price") or 0)
+                        resolved=_adminshops_role_prices(item, price_sources, price_adjustments)
+                        normal=resolved["normal"]
+                        seller=resolved["seller"]
+                        reseller=resolved["reseller"]
                     except (TypeError,ValueError):
                         continue
                     if not all(math.isfinite(x) for x in (normal,seller,reseller)) or min(normal,seller,reseller)<0 or max(normal,seller,reseller)>500000: continue
@@ -1288,13 +1369,14 @@ async def import_adminshops_catalog_products(products, game="Free Fire", selecte
                         existing_plan.seller_price_inr=seller
                         existing_plan.reseller_price_inr=reseller
                         existing_plan.needs_guild_id=bool(item.get("needs_guild_id") or "GLORY" in name.upper())
+                        owner.maintenance=api_maintenance
                         updated_for_product+=1; result["updated_plans"]+=1
                         continue
 
                     if existing is None:
                         category=_infer_adminshops_category(item)
                         await s.execute(text("INSERT INTO product_categories (game,name) VALUES (:game,:name) ON CONFLICT DO NOTHING"),{"game":game,"name":category})
-                        existing=Product(name=name,description="",price_inr=0,active=True,category=category,game=game,maintenance=False,listing_source="API")
+                        existing=Product(name=name,description="",price_inr=0,active=True,category=category,game=game,maintenance=api_maintenance,listing_source="API")
                         s.add(existing); await s.flush(); result["created_products"]+=1
                     duplicate_duration=await s.scalar(select(ProductPlan.id).where(
                         ProductPlan.product_id==existing.id,
@@ -1315,13 +1397,14 @@ async def import_adminshops_catalog_products(products, game="Free Fire", selecte
 def _infer_adminshops_category(item):
     name=str(item.get("product_name") or "").upper()
     if item.get("needs_guild_id") or "GUILD GLORY" in name or "GLORY" in name: return "GUILD GLORY"
-    has_ios=bool(re.search(r"\bIOS\b",name))
-    has_nonroot="NONROOT" in name or "NON-ROOT" in name or "NON ROOT" in name
-    if has_ios and has_nonroot: return "NONROOT+ IOS"
-    if has_nonroot: return "NONROOT"
-    if has_ios: return "IOS"
-    if re.search(r"\bROOT\b",name): return "ROOT"
-    return "GUILD GLORY" if "GUILD" in name else "Other Products"
+    # Explicit product-family rules requested for automatic AdminShops categorization.
+    if re.search(r"\bPC\b", name): return "PC"
+    if "KERNEL" in name or re.search(r"\bROOT\b",name): return "ROOT"
+    if re.search(r"\bIPA\b",name): return "IOS"
+    if any(term in name for term in ("APKMOD", "PROXY", "WIRE")) or "NONROOT" in name or "NON-ROOT" in name or "NON ROOT" in name:
+        return "NONROOT"
+    if re.search(r"\bIOS\b",name): return "IOS"
+    return "Other Products"
 
 async def list_pending_glory_orders(limit=100):
     async with Session() as s:
@@ -1372,18 +1455,25 @@ async def refund_adminshops_glory_failed(order_id, note="Guild Glory launch fail
 async def set_reseller(user_id, enabled=True):
     async with Session() as s:
         u=await s.get(User,user_id)
-        if u:
-            u.is_reseller=enabled
-            if enabled: u.is_seller=False
-            await s.commit()
+        if not u: return False
+        if enabled and u.is_seller: return False
+        u.is_reseller=bool(enabled)
+        await s.commit()
+        return True
 
 async def set_seller(user_id, enabled=True):
     async with Session() as s:
         u=await s.get(User,user_id)
-        if u:
-            u.is_seller=enabled
-            if enabled: u.is_reseller=False
-            await s.commit()
+        if not u: return False
+        if enabled and (not u.is_reseller or u.is_seller): return False
+        if enabled:
+            # Atomic role transfer: reseller list loses the account as seller list gains it.
+            u.is_reseller=False
+            u.is_seller=True
+        else:
+            u.is_seller=False
+        await s.commit()
+        return True
 
 async def upgrade_user_role(user_id, target_role):
     """Atomically charge configured gross fee, credit cashback, and grant role."""
@@ -1395,8 +1485,8 @@ async def upgrade_user_role(user_id, target_role):
         async with s.begin():
             u=await s.scalar(select(User).where(User.user_id==int(user_id)).with_for_update())
             if not u: raise ValueError("User not found")
-            if role=="seller" and (u.is_seller or u.is_reseller): raise ValueError("Your account already has this role or a higher role")
-            if role=="reseller" and u.is_reseller: raise ValueError("You are already a reseller")
+            if role=="seller" and (not u.is_reseller or u.is_seller): raise ValueError("You must become a Reseller before upgrading to Seller")
+            if role=="reseller" and (u.is_reseller or u.is_seller): raise ValueError("This upgrade is not available for your current role")
             fee_value=await s.scalar(select(BotSetting.value).where(BotSetting.key==fee_key))
             cashback_value=await s.scalar(select(BotSetting.value).where(BotSetting.key==cashback_key))
             fee=float(fee_value if fee_value is not None else 100)
@@ -1405,9 +1495,20 @@ async def upgrade_user_role(user_id, target_role):
             if not math.isfinite(cashback_percent) or not 0<=cashback_percent<=100: raise ValueError("Role upgrade configuration is invalid. Please contact admin.")
             cashback=round(fee*cashback_percent/100,2)
             net=round(fee-cashback,2)
-            if float(u.wallet_balance or 0)<fee: raise ValueError(f"Insufficient wallet balance. You need ₹{fee:.2f} to complete this upgrade.")
-            u.wallet_balance=round(float(u.wallet_balance or 0)-fee+cashback,2)
-            if role=="seller": u.is_seller=True
+            current_balance=float(u.wallet_balance or 0)
+            if current_balance<fee: raise ValueError(f"Insufficient wallet balance. You need ₹{fee:.2f} to complete this upgrade.")
+            # A newly purchased role must remain eligible after the fee/cashback transaction.
+            min_key="seller_min_wallet_balance" if role=="seller" else "reseller_min_wallet_balance"
+            min_value=await s.scalar(select(BotSetting.value).where(BotSetting.key==min_key))
+            minimum=max(0.0,float(min_value or 0))
+            if role=="seller":
+                reseller_min_value=await s.scalar(select(BotSetting.value).where(BotSetting.key=="reseller_min_wallet_balance"))
+                minimum=max(minimum,max(0.0,float(reseller_min_value or 0)))
+            resulting_balance=round(current_balance-net,2)
+            if resulting_balance<minimum:
+                raise ValueError(f"After the upgrade charge, your wallet must retain at least ₹{minimum:.2f}. Add ₹{minimum-resulting_balance:.2f} more and try again.")
+            u.wallet_balance=resulting_balance
+            if role=="seller": u.is_seller=True; u.is_reseller=False
             else: u.is_reseller=True; u.is_seller=False
             debit_ref=f"ROLE_UPGRADE_DEBIT:{u.user_id}:{role}"
             cashback_ref=f"ROLE_UPGRADE_CASHBACK:{u.user_id}:{role}"
@@ -1435,16 +1536,16 @@ async def dashboard_stats():
     async with Session() as s:
         users=int(await s.scalar(select(func.count(User.user_id))) or 0)
         orders=int(await s.scalar(select(func.count(Order.order_id))) or 0)
-        paid=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
-        revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
+        paid=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")))) or 0)
+        revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")))) or 0)
         stock=int(await s.scalar(select(func.count(KeyStock.id)).where(KeyStock.status=="AVAILABLE")) or 0)
         sold_stock=int(await s.scalar(select(func.count(KeyStock.id)).where(KeyStock.status=="SOLD")) or 0)
         resellers=int(await s.scalar(select(func.count(User.user_id)).where(User.is_reseller==True)) or 0)
         sellers=int(await s.scalar(select(func.count(User.user_id)).where(User.is_seller==True)) or 0)
         pending=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status.in_(["PENDING","EXPIRED","PAID_NO_STOCK"]))) or 0)
         india_tz=timezone(timedelta(hours=5, minutes=30)); now=datetime.now(india_tz); today_start=now.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
-        today_revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")), Order.paid_at >= today_start)) or 0)
-        today_orders=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")),Order.paid_at>=today_start)) or 0)
+        today_revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")), Order.paid_at >= today_start)) or 0)
+        today_orders=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")),Order.paid_at>=today_start)) or 0)
         return {"users":users,"resellers":resellers,"sellers":sellers,"orders":orders,"paid":paid,"pending":pending,"revenue":revenue,"today_revenue":today_revenue,"today_orders":today_orders,"stock":stock,"sold_stock":sold_stock}
 
 async def search_users(term, limit=15):
@@ -1464,7 +1565,7 @@ async def admin_users_overview():
     async with Session() as s:
         total=int(await s.scalar(select(func.count(User.user_id))) or 0)
         spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(
-            Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP"))
+            Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP"))
         )) or 0)
         return {"total_users":total,"total_spent":spent}
 
@@ -1690,8 +1791,20 @@ async def list_keys(plan_id, status=None, limit=10, offset=0):
 # Button-driven catalogue administration
 async def admin_all_products():
     async with Session() as s:
-        rows=(await s.scalars(select(Product).where(Product.active == True).order_by(Product.category,Product.id))).all()
-        return [{"id":p.id,"name":p.name,"category":p.category,"active":p.active,"maintenance":bool(p.maintenance)} for p in rows]
+        rows=(await s.scalars(select(Product).where(Product.active == True).order_by(Product.game,Product.category,Product.id))).all()
+        ids=[p.id for p in rows]
+        plans=(await s.scalars(select(ProductPlan).where(ProductPlan.product_id.in_(ids),ProductPlan.active==True).order_by(ProductPlan.id))).all() if ids else []
+        pids=[pl.id for pl in plans]
+        stock_rows=(await s.execute(select(KeyStock.plan_id,KeyStock.status,func.count(KeyStock.id)).where(KeyStock.plan_id.in_(pids)).group_by(KeyStock.plan_id,KeyStock.status))).all() if pids else []
+        stock={}
+        for plan_id,status,count in stock_rows: stock.setdefault(plan_id,{})[status]=int(count)
+        by_product={}
+        for pl in plans:
+            counts=stock.get(pl.id,{})
+            by_product.setdefault(pl.product_id,[]).append({"id":pl.id,"duration":pl.duration,"pid":pl.adminshops_pid,
+                "user_price":float(pl.price_inr or 0),"seller_price":float(pl.seller_price_inr or 0),"reseller_price":float(pl.reseller_price_inr or 0),
+                "available":counts.get("AVAILABLE",0),"sold":counts.get("SOLD",0),"expired":counts.get("EXPIRED",0)})
+        return [{"id":p.id,"name":p.name,"category":p.category,"game":p.game,"listing_source":p.listing_source,"active":p.active,"maintenance":bool(p.maintenance),"plans":by_product.get(p.id,[])} for p in rows]
 
 async def admin_all_plans(product_id):
     async with Session() as s:
@@ -1721,6 +1834,34 @@ async def deactivate_plan_admin(plan_id):
         p=await s.get(ProductPlan,plan_id)
         if not p:return False
         p.active=False;await s.commit();return True
+
+async def migrate_nonroot_category_name():
+    """Rename NONROOT to NONROOT + IOS across every game, merging if target exists."""
+    old_name="NONROOT"
+    new_name="NONROOT + IOS"
+    async with Session() as s:
+        async with s.begin():
+            games=(await s.scalars(select(Game.name))).all()
+            for game in games:
+                old_rows=(await s.scalars(select(Product).where(
+                    Product.game==game,
+                    func.lower(func.trim(Product.category))==old_name.casefold()
+                ))).all()
+                old_category=await s.get(ProductCategory,(game,old_name))
+                if not old_rows and not old_category:
+                    continue
+                target=(await s.scalars(select(ProductCategory).where(
+                    ProductCategory.game==game,
+                    func.lower(func.trim(ProductCategory.name))==new_name.casefold()
+                ))).first()
+                for product in old_rows:
+                    product.category=new_name
+                if old_category:
+                    await s.delete(old_category)
+                if not target:
+                    s.add(ProductCategory(game=game,name=new_name))
+    return True
+
 
 async def rename_category_admin(old_name, new_name, game="Free Fire"):
     new_name=(new_name or "").strip()
@@ -1759,7 +1900,14 @@ async def category_products_admin(name, game="Free Fire"):
 
 async def list_resellers(limit=50):
     async with Session() as s:
-        rows=(await s.scalars(select(User).where(User.is_reseller==True).order_by(User.created_at.desc()).limit(limit))).all()
+        rows=(await s.scalars(select(User).where(User.is_reseller==True, User.is_seller==False).order_by(User.created_at.desc()).limit(limit))).all()
+        return [{"user_id":u.user_id,"username":u.username,"full_name":u.full_name,"wallet_balance":float(u.wallet_balance or 0)} for u in rows]
+
+
+async def list_sellers(limit=100):
+    """Return registered seller accounts, excluding reseller accounts."""
+    async with Session() as s:
+        rows=(await s.scalars(select(User).where(User.is_seller==True, User.is_reseller==False).order_by(User.created_at.desc()).limit(limit))).all()
         return [{"user_id":u.user_id,"username":u.username,"full_name":u.full_name,"wallet_balance":float(u.wallet_balance or 0)} for u in rows]
 
 async def list_coupons(limit=50):
@@ -1832,6 +1980,47 @@ async def search_catalog(term, limit=30):
         rows=(await s.scalars(stmt)).all()
         return [{'id':p.id,'name':p.name,'category':p.category,'maintenance':bool(p.maintenance)} for p in rows]
 
+async def central_manager_inventory(limit=1000):
+    """Return admin-only local inventory with product/plan labels and key status."""
+    async with Session() as s:
+        rows=(await s.execute(select(KeyStock, Product, ProductPlan)
+            .join(Product, Product.id==KeyStock.product_id)
+            .outerjoin(ProductPlan, ProductPlan.id==KeyStock.plan_id)
+            .order_by(KeyStock.id.desc()).limit(max(1,min(int(limit),5000))))).all()
+        return [{"key_id":k.id,"product_id":p.id,"product_name":p.name,"game":p.game,"category":p.category,
+            "plan_id":pl.id if pl else None,"duration":pl.duration if pl else "Unassigned",
+            "pid":pl.adminshops_pid if pl else None,"key_text":k.key_text,"status":k.status,
+            "order_id":k.order_id,"created_at":k.created_at.isoformat() if k.created_at else None} for k,p,pl in rows]
+
+async def central_manager_roles(limit=1000):
+    async with Session() as s:
+        rows=(await s.scalars(select(User).order_by(User.created_at.desc()).limit(max(1,min(int(limit),5000))))).all()
+        return [{"user_id":u.user_id,"username":u.username,"full_name":u.full_name,"phone":u.phone,
+            "wallet_balance":float(u.wallet_balance or 0),"role":"seller" if u.is_seller else ("reseller" if u.is_reseller else "user"),
+            "is_seller":bool(u.is_seller),"is_reseller":bool(u.is_reseller),"created_at":u.created_at.isoformat() if u.created_at else None} for u in rows]
+
+async def central_manager_set_role(user_id, role):
+    if role not in ("user","seller","reseller"): return False
+    async with Session() as s:
+        u=await s.get(User,int(user_id))
+        if not u:return False
+        # Keep the same progression as the bot: a customer cannot jump directly to Seller.
+        if role=="seller" and (not u.is_reseller or u.is_seller): return False
+        u.is_seller=(role=="seller")
+        u.is_reseller=(role=="reseller")
+        await s.commit();return True
+
+async def central_manager_move_products(product_ids, game, category):
+    ids=sorted({int(x) for x in product_ids})
+    game=str(game or "").strip(); category=str(category or "").strip()
+    if not ids or not game or not category or len(game)>80 or len(category)>100: raise ValueError("Select products, game and category")
+    async with Session() as s:
+        async with s.begin():
+            await s.execute(text("INSERT INTO games(name,active) VALUES (:game,TRUE) ON CONFLICT(name) DO UPDATE SET active=TRUE"),{"game":game})
+            await s.execute(text("INSERT INTO product_categories(game,name) VALUES (:game,:category) ON CONFLICT DO NOTHING"),{"game":game,"category":category})
+            result=await s.execute(update(Product).where(Product.id.in_(ids)).values(game=game,category=category))
+            return int(result.rowcount or 0)
+
 async def stock_export(plan_id, status='AVAILABLE', limit=5000):
     async with Session() as s:
         stmt=select(KeyStock).where(KeyStock.plan_id==plan_id).order_by(KeyStock.id).limit(max(1,min(int(limit),10000)))
@@ -1854,8 +2043,8 @@ async def payment_reconciliation(limit=100, newest_first=False):
 
 async def reseller_performance(user_id):
     async with Session() as s:
-        count=int(await s.scalar(select(func.count(Order.order_id)).where(Order.user_id==user_id,Order.status=='PAID',Order.payment_method!='TOPUP')) or 0)
-        sales=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.user_id==user_id,Order.status=='PAID',Order.payment_method!='TOPUP')) or 0)
+        count=int(await s.scalar(select(func.count(Order.order_id)).where(Order.user_id==user_id,Order.status=='PAID',Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")))) or 0)
+        sales=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.user_id==user_id,Order.status=='PAID',Order.payment_method.notin_(("TOPUP", "PANELPAY_TOPUP", "REACTIVATION_TOPUP")))) or 0)
         return {'orders':count,'sales_inr':sales}
 
 
