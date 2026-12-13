@@ -413,10 +413,8 @@ async def recover_panelpay_orders_on_startup():
 
 SETTING_DEFAULTS = {
     "store_enabled": "ON", "maintenance_mode": "OFF", "purchase_enabled": "ON",
-    "customer_access": "ON", "seller_access": "ON", "reseller_access": "ON", "support_username": "@subro98",
-    "welcome_message": "", "min_topup": "10", "seller_registration_fee": "100", "seller_cashback_percent": "80",
-    "reseller_registration_fee": "100", "reseller_cashback_percent": "80",
-    "seller_min_wallet_balance": "0", "reseller_min_wallet_balance": "0",
+    "customer_access": "ON", "support_username": "@MaddyX_panel_dealer",
+    "welcome_message": "", "min_topup": "10",
 }
 
 async def setting_value(key):
@@ -434,30 +432,18 @@ async def render_settings(target):
         [InlineKeyboardButton(text=f"🛠️ Maintenance: {'ON' if val('maintenance_mode').upper()=='ON' else 'OFF'}",callback_data="setting:toggle:maintenance_mode",style="danger" if val('maintenance_mode').upper()=='ON' else "success")],
         [InlineKeyboardButton(text=f"🛒 Purchases: {'ON' if val('purchase_enabled').upper()=='ON' else 'OFF'}",callback_data="setting:toggle:purchase_enabled",style="success" if val('purchase_enabled').upper()=='ON' else "danger")],
         [InlineKeyboardButton(text=f"👤 Customer access: {'ON' if val('customer_access').upper()=='ON' else 'OFF'}",callback_data="setting:toggle:customer_access",style="success" if val('customer_access').upper()=='ON' else "danger")],
-        [InlineKeyboardButton(text=f"🛍 Seller access: {'ON' if val('seller_access').upper()=='ON' else 'OFF'}",callback_data="setting:toggle:seller_access",style="success" if val('seller_access').upper()=='ON' else "danger")],
-        [InlineKeyboardButton(text=f"👑 Reseller access: {'ON' if val('reseller_access').upper()=='ON' else 'OFF'}",callback_data="setting:toggle:reseller_access",style="success" if val('reseller_access').upper()=='ON' else "danger")],
-        [InlineKeyboardButton(text=f"🛍 Seller registration fee: ₹{val('seller_registration_fee')}",callback_data="setting:editvalue:seller_registration_fee",style="primary")],
-        [InlineKeyboardButton(text=f"🛍 Seller cashback: {val('seller_cashback_percent')}%",callback_data="setting:editvalue:seller_cashback_percent",style="primary")],
-        [InlineKeyboardButton(text=f"👑 Reseller registration fee: ₹{val('reseller_registration_fee')}",callback_data="setting:editvalue:reseller_registration_fee",style="primary")],
-        [InlineKeyboardButton(text=f"👑 Reseller cashback: {val('reseller_cashback_percent')}%",callback_data="setting:editvalue:reseller_cashback_percent",style="primary")],
-        [InlineKeyboardButton(text=f"🛡 Seller minimum wallet: ₹{val('seller_min_wallet_balance')}",callback_data="setting:editvalue:seller_min_wallet_balance",style="primary")],
-        [InlineKeyboardButton(text=f"🛡 Reseller minimum wallet: ₹{val('reseller_min_wallet_balance')}",callback_data="setting:editvalue:reseller_min_wallet_balance",style="primary")],
         [InlineKeyboardButton(text="🎧 Support: "+val('support_username')[:24],callback_data="setting:editvalue:support_username",style="primary")],
         [InlineKeyboardButton(text="✏️ Welcome message",callback_data="setting:editvalue:welcome_message",style="primary")],
         [InlineKeyboardButton(text=f"💰 Minimum top-up: ₹{val('min_topup')}",callback_data="setting:editvalue:min_topup",style="primary")],
         [InlineKeyboardButton(text="🔄 Refresh",callback_data="adm:settings",style="primary")],
         [InlineKeyboardButton(text="🏠 Admin Menu",callback_data="stk:admin",style="danger")],
     ]
-    await target.edit_text("⚙️ <b>BOT SETTINGS</b>\n\nTap a button to switch a feature ON/OFF or edit its value. Changes are saved immediately.",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await target.edit_text("⚙️ <b>BOT SETTINGS</b>\n\nManage store and customer settings.",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 async def setting_access_message(user_id):
-    user=await get_user(user_id)
-    role=_user_role(user)
     if not await setting_enabled("store_enabled"): return "🏪 The store is temporarily closed. Please try again later."
     if await setting_enabled("maintenance_mode"): return "🛠️ The store is under maintenance. Please try again later."
-    access_key={"user":"customer_access","seller":"seller_access","reseller":"reseller_access"}[role]
-    if not await setting_enabled(access_key):
-        return "Access is temporarily disabled for your account type. Please contact support."
+    if not await setting_enabled("customer_access"): return "Access is temporarily disabled. Please contact support."
     return None
 
 def admin_keyboard():
@@ -466,7 +452,6 @@ def admin_keyboard():
         [InlineKeyboardButton(text="💰 Wallet",callback_data="adm:wallet", style="primary"),InlineKeyboardButton(text="📦 Products",callback_data="adm:products", style="primary")],
         [InlineKeyboardButton(text="🔑 Key Stock",callback_data="adm:stock", style="primary"),InlineKeyboardButton(text="🎁 Reward Key Stock",callback_data="rewardstock:menu", style="primary")],
         [InlineKeyboardButton(text="💳 Payments",callback_data="adm:payments", style="success")],
-        [InlineKeyboardButton(text="🛍 Sellers",callback_data="adm:sellers", style="primary"),InlineKeyboardButton(text="👑 Resellers",callback_data="adm:resellers", style="primary")],
         [InlineKeyboardButton(text="📢 Broadcast",callback_data="adm:broadcast", style="primary")],
         [InlineKeyboardButton(text="🎟️ Coupons",callback_data="adm:coupons", style="primary"),InlineKeyboardButton(text="⚙️ Settings",callback_data="adm:settings", style="primary")],
         [InlineKeyboardButton(text="⏳ Pending Orders",callback_data="adm:pendingorders", style="primary"),InlineKeyboardButton(text="🧾 Payment Check",callback_data="adm:paymentcheck", style="success")],
@@ -479,30 +464,14 @@ def admin_nav_rows():
     return []
 
 def main_keyboard(is_reseller=False,is_seller=False,has_paid_role=False,owns_reseller=False):
-    rows=[
+    return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🛍️ Shop Now",callback_data="shop", style="success")],
         [InlineKeyboardButton(text="📦 My Orders",callback_data="orders", style="primary"),InlineKeyboardButton(text="👤 Profile",callback_data="profile", style="primary")],
         [InlineKeyboardButton(text="💰 Add Balance",callback_data="balance", style="success"),InlineKeyboardButton(text="🎁 Referral",callback_data="referral", style="success")],
-    ]
-    if is_seller:
-        rows.append([InlineKeyboardButton(text="🎰 Lucky Spin",callback_data="spin", style="danger"),InlineKeyboardButton(text="📊 Seller Dashboard",callback_data="seller_dashboard", style="primary")])
-    elif is_reseller or owns_reseller:
-        rows.append([InlineKeyboardButton(text="🎰 Lucky Spin",callback_data="spin", style="danger"),InlineKeyboardButton(text="📊 Reseller Dashboard",callback_data="reseller", style="primary")])
-    else:
-        rows.append([InlineKeyboardButton(text="🎰 Lucky Spin",callback_data="spin", style="danger")])
-    rows.extend([
+        [InlineKeyboardButton(text="🎰 Lucky Spin",callback_data="spin", style="danger")],
         [InlineKeyboardButton(text="📥 Download Files",callback_data="downloads", style="primary"),InlineKeyboardButton(text="📺 How to Use",callback_data="howto", style="primary")],
         [InlineKeyboardButton(text="🎧 Support",callback_data="support", style="danger")],
     ])
-    # Permanent reseller ownership keeps the Seller upgrade entry visible even while benefits are inactive.
-    if owns_reseller and not is_seller:
-        action_row=[InlineKeyboardButton(text="⬆️ Update to Seller",callback_data="roleupgrade", style="success")]
-        if not is_reseller:
-            action_row.append(InlineKeyboardButton(text="🔴 Reactivate Reseller",callback_data="reseller:reactivate", style="danger"))
-        rows.append(action_row)
-    elif not has_paid_role and not is_reseller and not is_seller:
-        rows.append([InlineKeyboardButton(text="💎 Upgrade Role",callback_data="roleupgrade", style="success")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def render_role_dashboard(stats, role_label):
     role_label=role_label.upper()
@@ -593,7 +562,7 @@ def category_keyboard(categories):
         }.get(key,"📂")
         return f"{icon} {telegram_bold_label(name)}"
     rows=[[InlineKeyboardButton(text=label(cat["name"]),callback_data=f"category:{hashlib.sha256(cat['name'].encode('utf-8')).hexdigest()[:16]}",style="primary")] for cat in categories]
-    rows.append([InlineKeyboardButton(text="🔴 Back",callback_data="shop",style="danger")])
+    rows.append([InlineKeyboardButton(text="🔙 Back to Home",callback_data="home",style="danger")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def filter_category_products(products, category_name):
@@ -608,12 +577,13 @@ def filter_category_products(products, category_name):
     ]
 
 def product_keyboard(products, back_callback="shop"):
-    # One product per row; original product names remain unchanged.
-    rows=[[InlineKeyboardButton(
+    # Show two products side-by-side on each row.
+    buttons=[InlineKeyboardButton(
         text=(f"🛠️ {telegram_bold_label(p['name'])} • maintenance" if p.get("maintenance") else telegram_bold_label(p['name'])),
         callback_data=f"product:{p['id']}",
         style="danger" if p.get("maintenance") else "primary"
-    )] for p in products]
+    ) for p in products]
+    rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
     rows.append([InlineKeyboardButton(text="🔴 Back",callback_data=back_callback,style="danger")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -625,13 +595,7 @@ def _format_price(value):
     return f"₹{amount:.2f}" if amount>0 else "Not Set"
 
 def _user_role(user):
-    if isinstance(user, dict):
-        effective=user.get("effective_role")
-        if effective in {"user","reseller","seller"}: return effective
-        if user.get("is_seller"): return "seller"
-        if user.get("is_reseller"): return "reseller"
-    elif user is True:
-        return "reseller"  # backward compatibility for old callers
+    """Maddy X Store is customer-only; legacy seller/reseller flags are ignored."""
     return "user"
 
 def _role_price(plan, user_or_reseller):
@@ -643,35 +607,19 @@ def _role_price(plan, user_or_reseller):
     return value if value>0 else None
 
 def _all_role_prices(plan):
-    user=float(plan.get("price_inr") or 0); seller=float(plan.get("seller_price_inr") or 0); reseller=float(plan.get("reseller_price_inr") or 0)
-    def saving(price):
-        return f" · save ₹{user-price:.2f}" if user>0 and price>0 and price<user else ""
-    return ("💎 <b>ROLE PRICE COMPARISON</b>\n"
-            f"👤 User: <b>{_format_price(user)}</b>\n"
-            f"🛍 Seller: <b>{_format_price(seller)}</b>{saving(seller)}\n"
-            f"👑 Reseller: <b>{_format_price(reseller)}</b>{saving(reseller)}")
+    return f"👤 User Price: <b>{_format_price(plan.get('price_inr'))}</b>"
 
 def price_details(p,user):
     value=_role_price(p,user)
     label={"user":"User","seller":"Seller","reseller":"Reseller"}[_user_role(user)]
     price_text=f"₹{value:.2f}" if value is not None else "Not Set"
-    return "\n".join([f"📦 <b>{html.escape(p['product_name'])} — {html.escape(p['duration'])}</b>","━━━━━━━━━━━━━━━━━━","⚡ <b>PLAN DETAILS:</b>",f"🔹 {html.escape(p['duration'])}",f"Your {label} Price: {price_text}",_all_role_prices(p),"━━━━━━━━━━━━━━━━━━","🎯 Select your plan below:"])
+    return "\n".join([f"📦 <b>{html.escape(p['product_name'])} — {html.escape(p['duration'])}</b>","━━━━━━━━━━━━━━━━━━","⚡ <b>PLAN DETAILS:</b>",f"🔹 {html.escape(p['duration'])}",f"Your Price: {price_text}",_all_role_prices(p),"━━━━━━━━━━━━━━━━━━","🎯 Select your plan below:"])
 
 def plan_keyboard(product,user=None):
     rows=[]
     for plan in product['plans']:
         value=_role_price(plan,user)
-        role=_user_role(user)
-        seller_price=float(plan.get("seller_price_inr") or 0)
-        normal_price=float(plan.get("price_inr") or 0)
-        if role=="user":
-            suffix=f" (Seller ₹{seller_price:g})" if seller_price>0 else ""
-        elif role=="reseller":
-            suffix=f" (Seller ₹{seller_price:g})" if seller_price>0 else ""
-        else:
-            saving=max(0,normal_price-(value or 0))
-            suffix=f" (save ₹{saving:g})" if saving>0 else ""
-        label=f"🔑 [{plan['duration']}] » {f'₹{value:.2f}' if value is not None else 'Not Set'}{suffix}"
+        label=f"🔑 [{plan['duration']}] » {f'₹{value:.2f}' if value is not None else 'Not Set'}"
         rows.append([InlineKeyboardButton(text=label,callback_data=f"plan:{plan['id']}", style="primary")])
     rows.append([InlineKeyboardButton(text="🔙 Back to Shop",callback_data="shop", style="danger")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -987,7 +935,7 @@ def no_stock_refund_message(amount):
           "This product is currently out of stock.\n\n"
           f"Your ₹{value} has been returned to your wallet.\n"
           "Please check back later or contact admin.")
-    return text, InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📞 Contact Admin",url="https://t.me/subro98")]])
+    return text, InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📞 Contact Admin",url="https://t.me/MaddyX_panel_dealer")]])
 
 def pending_order_message(order):
     is_glory=bool(order.get("guild_id"))
@@ -997,7 +945,7 @@ def pending_order_message(order):
           f"Order ID: <code>{html.escape(str(order['order_id']))}</code>\n"
           "Status: <b>Pending — Awaiting confirmation</b>\n\n"
           "Please contact our Admin if you need any assistance. "+delivery_text)
-    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📞 Contact Admin",url="https://t.me/subro98")]])
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📞 Contact Admin",url="https://t.me/MaddyX_panel_dealer")]])
     return text,kb
 
 def _adminshops_response_text(value):
@@ -1437,7 +1385,6 @@ async def role_upgrade_menu(call:CallbackQuery):
     msg=(f"💎 <b>ACCOUNT ROLE UPGRADE</b>\n\n{status_line}Wallet: <b>₹{balance:.2f}</b>\n\n"
          f"🛍 <b>Seller</b> — Fee ₹{seller_fee:.2f}; cashback {seller_pct:.2f}%; net charge ₹{seller_fee*(1-seller_pct/100):.2f}\n"
          f"👑 <b>Reseller</b> — Fee ₹{reseller_fee:.2f}; cashback {reseller_pct:.2f}%; net charge ₹{reseller_fee*(1-reseller_pct/100):.2f}\n"
-         f"Minimum wallet: Seller ₹{float(values.get('seller_min_wallet_balance',0) or 0):.2f} · Reseller ₹{float(values.get('reseller_min_wallet_balance',0) or 0):.2f}\n\n"
          + ("Your purchased role is retained permanently. Wallet balance controls which role benefits are currently active; add balance to restore the higher tier. No repeat upgrade fee is required."
           if has_paid_role else
           "The full registration fee is debited and configured cashback is credited immediately after successful upgrade. The wallet must still meet the configured minimum balance after this transaction."))
@@ -1501,15 +1448,20 @@ async def role_upgrade_buy(call:CallbackQuery):
         "Your upgraded pricing access is now active.",reply_markup=main_keyboard(_user_role(upgraded_user)=="reseller",_user_role(upgraded_user)=="seller",bool(upgraded_user and (upgraded_user.get("has_seller_role") or upgraded_user.get("has_reseller_role"))),bool(upgraded_user and upgraded_user.get("has_reseller_role"))))
     await callback_answer(call,"Role upgraded successfully",show_alert=True)
 
+@dp.callback_query(F.data.startswith("roleupgrade"))
+async def disabled_role_upgrade(call:CallbackQuery):
+    await callback_answer(call,"This store supports User accounts only.",show_alert=True)
+
+@dp.callback_query(F.data.startswith("reseller:"))
+async def disabled_reseller_actions(call:CallbackQuery):
+    await callback_answer(call,"Reseller features are disabled.",show_alert=True)
+
 @dp.callback_query(F.data=="profile")
 async def profile(call:CallbackQuery):
     u=await get_user(call.from_user.id);stats=await user_order_stats(call.from_user.id)
     spent=stats['spent'];orders_count=stats['orders'];balance=u['wallet_balance'] if u else 0;refstats=await referral_stats(call.from_user.id);joined=u['created_at'].strftime("%Y-%m-%d %H:%M:%S") if u and u.get('created_at') else "—"
     active_role=_user_role(u)
     role={"reseller":"👑 Reseller benefits","seller":"🛍 Seller benefits","user":"🧑‍💼 User access"}[active_role]
-    if u and (u.get("has_seller_role") or u.get("has_reseller_role")):
-        owned="Seller" if u.get("has_seller_role") else "Reseller"
-        role += f" (registered: {owned})"
     msg=("👤 ━━ YOUR PROFILE ━━ 👤\n\n" f"🆔 User ID: <code>{call.from_user.id}</code>\n📛 Name: {html.escape(call.from_user.full_name or 'Customer')}\n👑 Account: {role}\n\n💰 ━ Balance ━\n   💳 Current: ₹{balance:.2f}\n\n📊 ━ Statistics ━\n   📦 Orders: {orders_count}\n   💸 Spent: ₹{spent:.2f}\n   👥 Referrals: {refstats['total']}\n\n📅 Joined: {joined}")
     await call.message.edit_text(msg,reply_markup=home_keyboard());await callback_answer(call, )
 
@@ -1518,7 +1470,6 @@ async def reseller_reactivate_prompt(call:CallbackQuery,state:FSMContext):
     user=await get_user(call.from_user.id)
     if not user or not user.get("has_reseller_role"):
         await callback_answer(call,"No registered Reseller role found.",show_alert=True);return
-    minimum=float(await setting_value("reseller_min_wallet_balance"))
     balance=float(user.get("wallet_balance") or 0)
     shortfall=round(max(0.0,minimum-balance),2)
     if shortfall <= 0:
@@ -1553,7 +1504,6 @@ async def reseller_reactivate_pay(call:CallbackQuery):
     user=await get_user(call.from_user.id)
     if not user or not user.get("has_reseller_role"):
         await callback_answer(call,"No registered Reseller role found.",show_alert=True);return
-    minimum=float(await setting_value("reseller_min_wallet_balance"))
     balance=float(user.get("wallet_balance") or 0)
     amount=round(max(0.0,minimum-balance),2)
     if amount <= 0:
@@ -1572,7 +1522,6 @@ async def start_reseller_reactivation_payment(message:Message,amount:float,user_
     if not user or not user.get("phone"):
         await message.answer("Please verify your phone number with /start before making a reactivation payment.")
         return
-    minimum=float(await setting_value("reseller_min_wallet_balance"))
     balance=float(user.get("wallet_balance") or 0)
     exact_amount=round(max(0.0,minimum-balance),2)
     if exact_amount <= 0:
@@ -1625,7 +1574,6 @@ async def topup_custom_received(message:Message,state:FSMContext):
     reseller_reactivation=bool(user and user.get("has_reseller_role") and _user_role(user)!="reseller")
     required=minimum
     if reseller_reactivation:
-        wallet_min=float(await setting_value("reseller_min_wallet_balance"))
         current_balance=float(user.get("wallet_balance") or 0)
         required=max(minimum,wallet_min-current_balance)
     if amount<required or amount>50000:
@@ -1714,7 +1662,6 @@ async def menu_stub(call:CallbackQuery):
         msg=render_role_dashboard(stats, "RESELLER")
         active=_user_role(user)=="reseller"
         if not active:
-            minimum=float(await setting_value("reseller_min_wallet_balance"))
             balance=float(user.get("wallet_balance") or 0)
             needed=round(max(0.0,minimum-balance),2)
             msg += (f"\\n\\n🔴 <b>RESELLER DEACTIVATED</b>\\n"
@@ -1854,7 +1801,7 @@ async def admin_menu(call:CallbackQuery,state:FSMContext):
         kb += [[InlineKeyboardButton(text="➕ Add reseller",callback_data="admres:add", style="primary")],[InlineKeyboardButton(text="🔄 Refresh",callback_data="adm:resellers", style="primary")],[InlineKeyboardButton(text="🏠 Admin Menu",callback_data="stk:admin", style="danger")]] + admin_nav_rows()
         await call.message.edit_text("👑 <b>RESELLER MANAGEMENT</b>\nTap a reseller to remove access, or add a user by Telegram ID.",reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)); await callback_answer(call); return
     elif section=="broadcast":
-        kb=[[InlineKeyboardButton(text="👥 All users",callback_data="bc:all", style="primary")],[InlineKeyboardButton(text="🛍️ Customers",callback_data="bc:customers", style="primary")],[InlineKeyboardButton(text="👑 Resellers",callback_data="bc:resellers", style="primary")],[InlineKeyboardButton(text="🏠 Admin Menu",callback_data="stk:admin", style="danger")]] + admin_nav_rows()
+        kb=[[InlineKeyboardButton(text="👥 All users",callback_data="bc:all", style="primary")],[InlineKeyboardButton(text="🛍️ Customers",callback_data="bc:customers", style="primary")],[InlineKeyboardButton(text="🏠 Admin Menu",callback_data="stk:admin", style="danger")]] + admin_nav_rows()
         await call.message.edit_text("📢 <b>BROADCAST</b>\nChoose who should receive your messages.",reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)); await callback_answer(call); return
     elif section=="coupons":
         coupons=await list_coupons()
@@ -2477,7 +2424,7 @@ async def coupon_delete(call:CallbackQuery):
 async def setting_toggle(call:CallbackQuery):
     if not is_admin(call.from_user.id): await callback_answer(call,"Admin only",show_alert=True); return
     key=call.data.split(":",2)[2]
-    if key not in {"store_enabled","maintenance_mode","purchase_enabled","customer_access","seller_access","reseller_access"}:
+    if key not in {"store_enabled","maintenance_mode","purchase_enabled","customer_access"}:
         await callback_answer(call,"Unknown setting",show_alert=True); return
     current=await setting_enabled(key); value="OFF" if current else "ON"
     await set_bot_setting(key,value); await admin_log(call.from_user.id,"SETTING_TOGGLE",f"{key}={value}")
@@ -2487,10 +2434,10 @@ async def setting_toggle(call:CallbackQuery):
 async def setting_edit_value(call:CallbackQuery,state:FSMContext):
     if not is_admin(call.from_user.id): await callback_answer(call,"Admin only",show_alert=True); return
     key=call.data.split(":",2)[2]
-    if key not in {"support_username","welcome_message","min_topup","seller_registration_fee","seller_cashback_percent","reseller_registration_fee","reseller_cashback_percent","seller_min_wallet_balance","reseller_min_wallet_balance"}:
+    prompts={"support_username":"Send the support username (example: @support).","welcome_message":"Send the new welcome message.","min_topup":"Send the minimum top-up amount in INR."}
+    if key not in prompts:
         await callback_answer(call,"Unknown setting",show_alert=True); return
     await state.set_state(AdminState.admin_input); await state.update_data(admin_action="setting_value",setting_key=key)
-    prompts={"support_username":"Send the support Telegram username (example: @MaddyXStoreSupport).","welcome_message":"Send the new welcome message. Send /clear to use the default welcome message.","min_topup":"Send the minimum wallet top-up amount in INR (for example: 50).","seller_registration_fee":"Send Seller registration fee in INR (example: 100). Set 0 to disable upgrades.","seller_cashback_percent":"Send Seller cashback percentage from 0 to 100 (example: 80).","reseller_registration_fee":"Send Reseller registration fee in INR (example: 100). Set 0 to disable upgrades.","reseller_cashback_percent":"Send Reseller cashback percentage from 0 to 100 (example: 80).","seller_min_wallet_balance":"Send the minimum wallet balance required for active Seller benefits in INR (example: 80). Set 0 to disable the minimum.","reseller_min_wallet_balance":"Send the minimum wallet balance required for active Reseller benefits in INR (example: 50). Set 0 to disable the minimum."}
     await call.message.answer(prompts[key]+"\nUse /cancel to stop."); await callback_answer(call)
 
 @dp.callback_query(F.data.in_({"bc:all","bc:customers","bc:resellers"}))
@@ -2720,18 +2667,14 @@ async def admin_button_input(message:Message,state:FSMContext):
             await message.answer("✅ Coupon updated." if ok else "Coupon not found.",reply_markup=admin_keyboard())
         elif action=="setting_value":
             key=data.get("setting_key")
-            allowed={"support_username","welcome_message","min_topup","seller_registration_fee","seller_cashback_percent","reseller_registration_fee","reseller_cashback_percent","seller_min_wallet_balance","reseller_min_wallet_balance"}
+            allowed={"support_username","welcome_message","min_topup"}
             if key not in allowed or len(raw)>1000: raise ValueError("Invalid setting value.")
             value="" if key=="welcome_message" and raw.lower()=="/clear" else raw
-            if key=="support_username" and (not value.startswith("@") or len(value)>33 or not value[1:].replace("_", "").isalnum()): raise ValueError("Use a valid @username.")
-            if key in {"min_topup","seller_registration_fee","reseller_registration_fee","seller_min_wallet_balance","reseller_min_wallet_balance"}:
+            if key=="support_username" and (not value.startswith("@") or len(value)>33 or not value[1:].replace("_", "").isalnum()):
+                raise ValueError("Use a valid @username.")
+            if key=="min_topup":
                 amount=float(value)
-                minimum=1 if key=="min_topup" else 0
-                if not math.isfinite(amount) or amount<minimum or amount>500000: raise ValueError("Enter a valid INR amount.")
-                value=f"{amount:.2f}"
-            if key in {"seller_cashback_percent","reseller_cashback_percent"}:
-                amount=float(value)
-                if not math.isfinite(amount) or not 0<=amount<=100: raise ValueError("Cashback percentage must be between 0 and 100.")
+                if not math.isfinite(amount) or amount<1 or amount>500000: raise ValueError("Enter a valid INR amount.")
                 value=f"{amount:.2f}"
             await set_bot_setting(key,value)
             await admin_log(message.from_user.id,"SETTING_UPDATE",f"{key}={value}")
@@ -3273,7 +3216,7 @@ async def adminshops_pending_refund(call:CallbackQuery):
     await callback_answer(call,"Refund processed." if result["credited"] else "Already refunded.",show_alert=True)
     if result["credited"]:
         try:
-            await bot.send_message(result["user_id"],f"💰 <b>Order Cancelled & Wallet Refunded</b>\n\nOrder ID: <code>{html.escape(order_id)}</code>\n₹{result['amount']:.2f} has been credited to your wallet.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📞 Contact Admin",url="https://t.me/subro98")]]))
+            await bot.send_message(result["user_id"],f"💰 <b>Order Cancelled & Wallet Refunded</b>\n\nOrder ID: <code>{html.escape(order_id)}</code>\n₹{result['amount']:.2f} has been credited to your wallet.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📞 Contact Admin",url="https://t.me/MaddyX_panel_dealer")]]))
         except Exception: log.exception("Could not notify customer about AdminShops refund")
     await admin_log(call.from_user.id,"ADMINSHOPS_REFUND",order_id)
 
@@ -3606,7 +3549,14 @@ async def run_webhook_server():
 
     async def central_roles(request):
         if not await central_auth(request): return web.json_response({"ok":False,"error":"unauthorized"},status=401)
-        return web.json_response({"ok":True,"users":await central_manager_roles()})
+        users=await central_manager_roles()
+        for entry in users:
+            if isinstance(entry,dict):
+                entry["role"]="user"
+                entry["effective_role"]="user"
+                entry["is_seller"]=False
+                entry["is_reseller"]=False
+        return web.json_response({"ok":True,"users":users})
 
     async def central_set_role(request):
         if not await central_auth(request): return web.json_response({"ok":False,"error":"unauthorized"},status=401)
@@ -3614,7 +3564,9 @@ async def run_webhook_server():
             body=await request.json()
             uid=int(request.match_info["user_id"])
             target_role=str(body.get("role") or "").strip().lower()
-            ok=await central_manager_set_role(uid,target_role)
+            if target_role != "user":
+                return web.json_response({"ok":False,"error":"This store supports User role only."},status=400)
+            ok=await central_manager_set_role(uid,"user")
             return web.json_response({"ok":bool(ok)})
         except Exception as exc:return web.json_response({"ok":False,"error":str(exc)},status=400)
 
