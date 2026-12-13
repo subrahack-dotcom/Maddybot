@@ -188,7 +188,8 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)
     key_text: Mapped[str | None] = mapped_column(Text)
     cashfree_payment_link: Mapped[str | None] = mapped_column(Text)  # retained for legacy order history
-    famgateway_order_id: Mapped[str | None] = mapped_column(String(80))
+    famgateway_order_id: Mapped[str | None] = mapped_column(String(80))  # retained for historical FamGateway orders
+    panelpay_order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     request_token: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -196,7 +197,7 @@ class Order(Base):
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("product_plans.id"), index=True)
     duration: Mapped[str] = mapped_column(String(80), default="1 Day")
     quantity: Mapped[int] = mapped_column(Integer, default=1)
-    payment_method: Mapped[str] = mapped_column(String(20), default="FAM")
+    payment_method: Mapped[str] = mapped_column(String(20), default="PANELPAY")
     adminshops_request_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
     adminshops_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     guild_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -282,13 +283,15 @@ async def init_db():
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS plan_id INTEGER REFERENCES product_plans(id)",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS duration VARCHAR(80) NOT NULL DEFAULT '1 Day'",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS quantity INTEGER NOT NULL DEFAULT 1",
-            "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20) NOT NULL DEFAULT 'FAM'",
-            "ALTER TABLE orders ALTER COLUMN payment_method SET DEFAULT 'FAM'",
+            "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20) NOT NULL DEFAULT 'PANELPAY'",
+            "ALTER TABLE orders ALTER COLUMN payment_method SET DEFAULT 'PANELPAY'",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS famgateway_order_id VARCHAR(80)",
+            "ALTER TABLE orders ADD COLUMN IF NOT EXISTS panelpay_order_id VARCHAR(80)",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS request_token VARCHAR(80)",
             "CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_request_token ON orders (request_token) WHERE request_token IS NOT NULL",
             "CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_famgateway_order_id ON orders (famgateway_order_id) WHERE famgateway_order_id IS NOT NULL",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_orders_panelpay_order_id ON orders (panelpay_order_id) WHERE panelpay_order_id IS NOT NULL",
             "ALTER TABLE orders ALTER COLUMN product_id DROP NOT NULL",
             "CREATE INDEX IF NOT EXISTS ix_key_stock_plan_status_id ON key_stock (plan_id, status, id)",
             "CREATE INDEX IF NOT EXISTS ix_orders_user_created ON orders (user_id, created_at DESC)",
@@ -539,7 +542,7 @@ async def get_plan(plan_id, include_stock=False):
             "adminshops_pid": pl.adminshops_pid,
         }
 
-async def create_order(user_id, plan_id, amount, quantity=1, payment_method="FAM", guild_id=None):
+async def create_order(user_id, plan_id, amount, quantity=1, payment_method="PANELPAY", guild_id=None):
     pl=await get_plan(plan_id)
     user=await get_user(user_id)
     if not pl or not user or quantity < 1 or quantity > 100: raise ValueError("Invalid plan, customer or quantity (maximum 100)")
@@ -562,7 +565,7 @@ async def create_order(user_id, plan_id, amount, quantity=1, payment_method="FAM
 async def get_order(order_id):
     async with Session() as s:
         o=await s.get(Order,order_id)
-        return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,"duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,"payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state} if o else None
+        return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,"duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,"payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"panelpay_order_id":o.panelpay_order_id or o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state} if o else None
 
 async def set_famgateway_order_id(order_id, famgateway_order_id):
     async with Session() as s:
@@ -578,7 +581,26 @@ async def get_order_by_famgateway_id(famgateway_order_id):
         if not o:return None
         return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,
                 "duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,
-                "payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note}
+                "payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"panelpay_order_id":o.panelpay_order_id or o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note}
+
+
+async def set_panelpay_order_id(order_id, panelpay_order_id):
+    """Store PanelPay ID in its dedicated indexed column; QR expires after 15 minutes."""
+    async with Session() as s:
+        async with s.begin():
+            o=await s.scalar(select(Order).where(Order.order_id==order_id).with_for_update())
+            if not o: raise ValueError("Maddy X Shop order not found")
+            o.panelpay_order_id=str(panelpay_order_id)
+            o.expires_at=datetime.now(timezone.utc)+timedelta(minutes=15)
+
+
+async def get_order_by_panelpay_id(panelpay_order_id):
+    async with Session() as s:
+        o=await s.scalar(select(Order).where((Order.panelpay_order_id==str(panelpay_order_id)) | (Order.famgateway_order_id==str(panelpay_order_id))))
+        if not o:return None
+        return {"order_id":o.order_id,"user_id":o.user_id,"product_id":o.product_id,"plan_id":o.plan_id,
+                "duration":o.duration,"quantity":o.quantity,"amount_inr":float(o.amount_inr),"status":o.status,
+                "payment_method":o.payment_method,"famgateway_order_id":o.famgateway_order_id,"panelpay_order_id":o.panelpay_order_id or o.famgateway_order_id,"created_at":o.created_at,"expires_at":o.expires_at,"guild_id":o.guild_id,"adminshops_launch_id":o.adminshops_launch_id,"adminshops_launch_state":o.adminshops_launch_state,"adminshops_request_key":o.adminshops_request_key,"adminshops_note":o.adminshops_note}
 
 async def expire_order(order_id):
     async with Session() as s:
@@ -652,7 +674,7 @@ async def fulfill_paid_order(order_id):
             order=await s.scalar(select(Order).where(Order.order_id==order_id).with_for_update())
             if not order:return None
             # Idempotency: never return a previously delivered key on a repeated
-            # FamGateway webhook / status check. Concurrent duplicate callbacks can
+            # PanelPay order-status check. Concurrent duplicate callbacks can
             # both read PENDING before this row lock; the second must not resend.
             if order.status=="PAID":return {"key_text":None,"user_id":order.user_id,"already_paid":True}
             if order.status not in ("PENDING","EXPIRED"):return None
@@ -1118,14 +1140,14 @@ async def list_orders(user_id):
     async with Session() as s:
         stmt=(select(Order, Product.name).outerjoin(Product, Product.id==Order.product_id).where(
             Order.user_id==user_id,
-            Order.payment_method.notin_(("TOPUP", "FAM_TOPUP")),
+            Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")),
             Order.status=="PAID",
             or_(Order.key_text!="",Order.guild_id.is_not(None)),
         ).order_by(Order.created_at.desc()).limit(30))
         rows=(await s.execute(stmt)).all()
         return [{"order_id":o.order_id,"user_id":o.user_id,"product_name":name or "Wallet Balance Top-up","amount_inr":float(o.amount_inr),"status":o.status,"duration":o.duration,"quantity":o.quantity,"key_text":o.key_text,"guild_id":o.guild_id,"adminshops_launch_state":o.adminshops_launch_state,"created_at":o.created_at,"payment_method":o.payment_method} for o,name in rows]
 
-async def create_topup_order(user_id, amount, payment_method="FAM_TOPUP"):
+async def create_topup_order(user_id, amount, payment_method="PANELPAY_TOPUP"):
     amount = round(float(amount), 2)
     if amount < 10 or amount > 50000:
         raise ValueError("Top-up amount must be between ₹10 and ₹50,000")
@@ -1139,7 +1161,7 @@ async def fulfill_wallet_topup(order_id):
     async with Session() as s:
         async with s.begin():
             o=await s.scalar(select(Order).where(Order.order_id==order_id).with_for_update())
-            if not o or o.payment_method not in ("TOPUP", "FAM_TOPUP"): return None
+            if not o or o.payment_method not in ("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP"): return None
             if o.status=="PAID": return {"credited":False,"user_id":o.user_id,"amount":float(o.amount_inr)}
             if o.status not in ("PENDING","EXPIRED"): return None
             u=await s.scalar(select(User).where(User.user_id==o.user_id).with_for_update())
@@ -1150,13 +1172,13 @@ async def fulfill_wallet_topup(order_id):
                 return {"credited":False,"user_id":o.user_id,"amount":float(o.amount_inr)}
             u.wallet_balance=float(u.wallet_balance or 0)+float(o.amount_inr)
             o.status="PAID";o.paid_at=datetime.now(timezone.utc)
-            s.add(WalletTransaction(user_id=o.user_id,amount=o.amount_inr,kind="CREDIT",note=f"FamGateway wallet top-up {order_id}",admin_id=None,reference_id=f"TOPUP:{order_id}"))
+            s.add(WalletTransaction(user_id=o.user_id,amount=o.amount_inr,kind="CREDIT",note=f"PanelPay wallet top-up {order_id}",admin_id=None,reference_id=f"TOPUP:{order_id}"))
             return {"credited":True,"user_id":o.user_id,"amount":float(o.amount_inr)}
 
 async def user_order_stats(user_id):
     async with Session() as s:
-        count=int(await s.scalar(select(func.count(Order.order_id)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP")))) or 0)
-        spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP")))) or 0)
+        count=int(await s.scalar(select(func.count(Order.order_id)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
+        spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.user_id==user_id,Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
         return {"orders":count,"spent":spent}
 
 
@@ -1413,16 +1435,16 @@ async def dashboard_stats():
     async with Session() as s:
         users=int(await s.scalar(select(func.count(User.user_id))) or 0)
         orders=int(await s.scalar(select(func.count(Order.order_id))) or 0)
-        paid=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP")))) or 0)
-        revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP")))) or 0)
+        paid=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
+        revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")))) or 0)
         stock=int(await s.scalar(select(func.count(KeyStock.id)).where(KeyStock.status=="AVAILABLE")) or 0)
         sold_stock=int(await s.scalar(select(func.count(KeyStock.id)).where(KeyStock.status=="SOLD")) or 0)
         resellers=int(await s.scalar(select(func.count(User.user_id)).where(User.is_reseller==True)) or 0)
         sellers=int(await s.scalar(select(func.count(User.user_id)).where(User.is_seller==True)) or 0)
         pending=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status.in_(["PENDING","EXPIRED","PAID_NO_STOCK"]))) or 0)
         india_tz=timezone(timedelta(hours=5, minutes=30)); now=datetime.now(india_tz); today_start=now.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
-        today_revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP")), Order.paid_at >= today_start)) or 0)
-        today_orders=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP")),Order.paid_at>=today_start)) or 0)
+        today_revenue=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")), Order.paid_at >= today_start)) or 0)
+        today_orders=int(await s.scalar(select(func.count(Order.order_id)).where(Order.status=="PAID",Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP")),Order.paid_at>=today_start)) or 0)
         return {"users":users,"resellers":resellers,"sellers":sellers,"orders":orders,"paid":paid,"pending":pending,"revenue":revenue,"today_revenue":today_revenue,"today_orders":today_orders,"stock":stock,"sold_stock":sold_stock}
 
 async def search_users(term, limit=15):
@@ -1442,7 +1464,7 @@ async def admin_users_overview():
     async with Session() as s:
         total=int(await s.scalar(select(func.count(User.user_id))) or 0)
         spent=float(await s.scalar(select(func.coalesce(func.sum(Order.amount_inr),0)).where(
-            Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP"))
+            Order.status=="PAID", Order.payment_method.notin_(("TOPUP", "FAM_TOPUP", "PANELPAY_TOPUP"))
         )) or 0)
         return {"total_users":total,"total_spent":spent}
 

@@ -11,15 +11,15 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram import BaseMiddleware
-from config import BOT_TOKEN, ADMIN_IDS, PUBLIC_BASE_URL, FAMGATEWAY_API_KEY, ADMIN_NOTIFICATION_BOT_TOKEN
+from config import BOT_TOKEN, ADMIN_IDS, PUBLIC_BASE_URL, ADMIN_NOTIFICATION_BOT_TOKEN
 from db import (init_db, close_db, is_user_banned, get_or_create_user, list_categories, list_products, get_product, get_plan,
-                create_order, get_order, fulfill_paid_order, credit_wallet_for_no_stock, add_product, add_plan, add_stock, create_topup_order, fulfill_wallet_topup, set_famgateway_order_id, get_order_by_famgateway_id,
+                create_order, get_order, fulfill_paid_order, credit_wallet_for_no_stock, add_product, add_plan, add_stock, create_topup_order, fulfill_wallet_topup, set_panelpay_order_id, get_order_by_panelpay_id,
                 list_orders, get_user, pay_wallet, expire_order, dashboard_stats, search_users,
                 admin_orders as db_admin_orders, admin_user, admin_users_overview, admin_users_page, set_banned, adjust_wallet, wallet_history, admin_stock_summary,
                 set_reseller, set_seller, upgrade_user_role, preview_adminshops_catalog_products, import_adminshops_catalog_products, set_adminshops_launch, complete_adminshops_glory_order, refund_adminshops_glory_failed, list_pending_glory_orders, set_reseller_pricing, edit_product, deactivate_product, create_coupon, set_user_phone,
                 set_bot_setting, get_bot_settings, recent_admin_logs, admin_log, record_refund, refund_history, list_keys, user_order_stats, list_resellers, list_coupons, update_coupon, delete_coupon, set_product_maintenance, find_duplicate_stock_keys, remove_stock_key, delete_category_admin, delete_product_admin,
                 attach_referrer, award_referral_after_purchase, referral_stats, claim_referral_reward, add_referral_stock, health_check, admin_all_products, admin_all_plans, edit_plan_admin, deactivate_plan_admin, add_or_update_customer_plan, update_reseller_price_by_duration, bulk_customer_plan_prices, bulk_reseller_plan_prices, set_plan_adminshops_pid, bulk_set_adminshops_pids, claim_adminshops_generation, mark_adminshops_pending, complete_adminshops_order, refund_adminshops_pending, refund_adminshops_out_of_stock, reopen_adminshops_delivery_failed, list_adminshops_pending_orders, broadcast_user_ids, claim_purchase_broadcast, finish_purchase_broadcast, rename_category_admin, category_products_admin, create_category_admin, add_plans_bulk, payment_reconciliation, search_catalog, list_games, create_game, rename_game, archive_game)
-from famgateway import create_qr as fam_create_qr, verify_payment as fam_verify_payment, close_famgateway_session
+from panelpay import create_qr as panelpay_create_qr, verify_payment as panelpay_verify_payment, close_panelpay_session
 
 logging.basicConfig(level=logging.INFO)
 log=logging.getLogger("panel_army")
@@ -156,18 +156,18 @@ async def notify_new_deposit_pending(order, user_id):
            "━━━━━━━━━━━━━━━━━━━━\n"
            f"{identity}\n"
            f"💰 Amount: ₹{float(order.get('amount_inr') or 0):.2f}\n"
-           "🚫 Paid by: FamGateway UPI\n"
+           "🚫 Paid by: PanelPay UPI\n"
            f"🆔 Reference: <code>{html.escape(str(order.get('order_id') or '—'))}</code>\n"
            "⏳ Status: Awaiting payment verification\n"
            f"🕒 {_alert_time_ist()}\n"
            "━━━━━━━━━━━━━━━━━━━━")
     await send_admin_notification(msg, f"deposit_pending:{order.get('order_id')}")
 
-async def notify_payment_success(order, paid_by="FamGateway UPI"):
+async def notify_payment_success(order, paid_by="PanelPay UPI"):
     if not order:
         return
     _, identity = await _admin_user_fields(order.get("user_id"))
-    is_topup = str(order.get("payment_method") or "").upper() in ("TOPUP", "FAM_TOPUP")
+    is_topup = str(order.get("payment_method") or "").upper() in ("TOPUP", "PANELPAY_TOPUP")
     alert_title = "NEW WALLET TOP-UP SUCCESS ALERT" if is_topup else "NEW PAYMENT SUCCESS ALERT"
     msg = (f"🚨 <b>{alert_title}</b>\n"
            "━━━━━━━━━━━━━━━━━━━━\n"
@@ -187,7 +187,7 @@ async def notify_purchase_success(order, key_text, plan=None, paid_by=None):
     plan = plan or (await get_plan(order.get("plan_id")) if order.get("plan_id") else None)
     product = (plan or {}).get("product_name") or order.get("product_name") or "Product"
     duration = order.get("duration") or (plan or {}).get("duration") or "—"
-    payment_label = paid_by or ("Wallet" if order.get("payment_method") == "WALLET" else "FamGateway UPI")
+    payment_label = paid_by or ("Wallet" if order.get("payment_method") == "WALLET" else "PanelPay UPI")
     safe_key = html.escape(str(key_text or "").strip())
     msg = ("✉️ <b>NEW PURCHASE SUCCESS ALERT</b>\n"
            "━━━━━━━━━━━━━━━━━━━━\n"
@@ -225,11 +225,11 @@ async def notify_api_product_failure(order, note, status_label=None):
     failure_fingerprint = hashlib.sha256(str(note or '').encode()).hexdigest()[:12]
     await send_admin_notification(msg, f"api_failure:{order.get('order_id')}:{status_text}:{failure_fingerprint}")
 
-async def famgateway_payment_confirmed(order):
-    fam_order_id = str(order.get("famgateway_order_id") or "")
-    if not fam_order_id:
-        return False, "MISSING_FAMGATEWAY_ORDER_ID", 0.0
-    return await fam_verify_payment(fam_order_id, order["amount_inr"])
+async def panelpay_payment_confirmed(order):
+    panelpay_order_id = str(order.get("panelpay_order_id") or "")
+    if not panelpay_order_id:
+        return False, "MISSING_PANELPAY_ORDER_ID", 0.0
+    return await panelpay_verify_payment(panelpay_order_id, order["amount_inr"])
 
 
 async def broadcast_purchase_feedback(order, key_text, plan=None):
@@ -297,14 +297,14 @@ async def broadcast_purchase_feedback(order, key_text, plan=None):
                 log.exception("Could not release failed purchase feed claim for order %s", order_id)
 
 
-async def deliver_famgateway_order(order):
-    """Deliver or credit a server-verified FamGateway payment exactly once."""
+async def deliver_panelpay_order(order):
+    """Deliver or credit a server-verified PanelPay payment exactly once."""
     order_id = order["order_id"]
-    if order.get("payment_method") in ("TOPUP", "FAM_TOPUP"):
+    if order.get("payment_method") in ("TOPUP", "PANELPAY_TOPUP"):
         credited = await fulfill_wallet_topup(order_id)
         if credited and credited.get("credited"):
             await bot.send_message(order["user_id"], f"✅ <b>Wallet Top-up Successful!</b>\n\n💰 ₹{credited['amount']:.2f} has been added to your wallet.")
-            await notify_payment_success(order, "FamGateway UPI")
+            await notify_payment_success(order, "PanelPay UPI")
         return
     if order.get("status") == "PAID_NO_STOCK":
         if await adminshops_generate_for_order(order):
@@ -313,15 +313,15 @@ async def deliver_famgateway_order(order):
         if refund and refund.get("credited"):
             text, kb = no_stock_refund_message(refund["amount"])
             await bot.send_message(order["user_id"], text, reply_markup=kb)
-            await notify_payment_success(order, "FamGateway UPI")
+            await notify_payment_success(order, "PanelPay UPI")
             await notify_api_product_failure({**order, "status": "REFUNDED"}, "No local stock and no AdminShops PID was configured; payment was credited to the wallet.", "Delivery Failed — Wallet Credited")
         return
     result = await fulfill_paid_order(order_id)
     if result and result.get("key_text"):
         plan = await get_plan(order["plan_id"]) if order.get("plan_id") else None
         await bot.send_message(order["user_id"], success_message(plan["product_name"] if plan else "Product", order["duration"], order["quantity"], result["key_text"]))
-        await notify_payment_success(order, "FamGateway UPI")
-        await notify_purchase_success({**order, **result}, result["key_text"], plan, "FamGateway UPI")
+        await notify_payment_success(order, "PanelPay UPI")
+        await notify_purchase_success({**order, **result}, result["key_text"], plan, "PanelPay UPI")
         await broadcast_purchase_feedback({**order, **result}, result["key_text"], plan)
         await notify_referral_reward(order["user_id"])
     elif result and not result.get("key_text") and not result.get("already_paid"):
@@ -332,12 +332,12 @@ async def deliver_famgateway_order(order):
         if refund and refund.get("credited"):
             text, kb = no_stock_refund_message(refund["amount"])
             await bot.send_message(order["user_id"], text, reply_markup=kb)
-            await notify_payment_success(order, "FamGateway UPI")
+            await notify_payment_success(order, "PanelPay UPI")
             await notify_api_product_failure({**order, "status": "REFUNDED"}, "No local stock and no AdminShops PID was configured; payment was credited to the wallet.", "Delivery Failed — Wallet Credited")
 
 
-async def monitor_famgateway_order(order_id: str):
-    """Poll until the persisted 5-minute QR deadline; webhook remains the fast path."""
+async def monitor_panelpay_order(order_id: str):
+    """Poll until the persisted 15-minute QR deadline; PanelPay order-status polling confirms payment."""
     try:
         first = await get_order(order_id)
         if not first:
@@ -346,45 +346,44 @@ async def monitor_famgateway_order(order_id: str):
         if deadline and deadline.tzinfo is None:
             deadline = deadline.replace(tzinfo=timezone.utc)
         if deadline is None:
-            deadline = datetime.now(timezone.utc) + timedelta(minutes=5)
+            deadline = datetime.now(timezone.utc) + timedelta(minutes=15)
         while True:
             remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
             if remaining <= 0:
                 break
-            await asyncio.sleep(min(4.0, max(0.2, remaining)))
+            await asyncio.sleep(min(6.0, max(0.2, remaining)))
             order = await get_order(order_id)
             if not order or order.get("status") not in ("PENDING", "EXPIRED", "PAID_NO_STOCK"):
                 return
-            paid, provider_status, _ = await famgateway_payment_confirmed(order)
+            paid, provider_status, _ = await panelpay_payment_confirmed(order)
             if paid:
-                await deliver_famgateway_order(order)
+                await deliver_panelpay_order(order)
                 return
-            if provider_status == "EXPIRED":
+            if provider_status in ("EXPIRED", "LATE_PAYMENT", "FAILED", "CANCELLED"):
                 await expire_order(order_id)
                 latest = await get_order(order_id)
                 if latest and latest.get("status") == "EXPIRED":
-                    await bot.send_message(latest["user_id"], "⌛ <b>Payment QR Expired</b>\n\nYour 5-minute payment window has ended. Please create a new order if you still want to purchase. If you already paid, your verified payment will still be handled safely.")
+                    await bot.send_message(latest["user_id"], "⌛ <b>Payment QR Expired</b>\n\nYour 15-minute payment window has ended. Please create a new order if you still want to purchase. If you already paid, your verified payment will still be handled safely.")
                 return
-        # At the exact deadline, mark unpaid order expired. A late verified payment
-        # can still be handled by the webhook or startup reconciliation.
+        # At the exact deadline, mark an unpaid order expired. Late payments remain subject to PanelPay review.
         await expire_order(order_id)
         latest = await get_order(order_id)
         if latest and latest.get("status") == "EXPIRED":
-            await bot.send_message(latest["user_id"], "⌛ <b>Payment QR Expired</b>\n\nYour 5-minute payment window has ended. Please create a new order if you still want to purchase. If you already paid, your verified payment will still be handled safely.")
+            await bot.send_message(latest["user_id"], "⌛ <b>Payment QR Expired</b>\n\nYour 15-minute payment window has ended. Please create a new order if you still want to purchase. If you already paid, your verified payment will still be handled safely.")
     except Exception:
-        log.exception("FamGateway order monitor failed for %s", order_id)
+        log.exception("PanelPay order monitor failed for %s", order_id)
 
 
-async def recover_famgateway_orders_on_startup():
+async def recover_panelpay_orders_on_startup():
     """Recover payments that were in-flight when Railway restarted the bot."""
     try:
         rows = await payment_reconciliation(limit=500, newest_first=True)
         now = datetime.now(timezone.utc)
         for row in rows:
-            if row.get("payment_method") not in ("FAM", "FAM_TOPUP"):
+            if row.get("payment_method") not in ("PANELPAY", "PANELPAY_TOPUP"):
                 continue
             order = await get_order(row["order_id"])
-            if not order or not order.get("famgateway_order_id"):
+            if not order or not order.get("panelpay_order_id"):
                 continue
             expires_at = order.get("expires_at")
             if expires_at and expires_at.tzinfo is None:
@@ -395,20 +394,20 @@ async def recover_famgateway_orders_on_startup():
                 order = await get_order(row["order_id"])
                 expired_during_recovery = bool(order and order.get("status") == "EXPIRED")
             try:
-                paid, provider_status, _ = await famgateway_payment_confirmed(order)
+                paid, provider_status, _ = await panelpay_payment_confirmed(order)
                 if paid:
-                    await deliver_famgateway_order(order)
-                elif provider_status == "EXPIRED":
+                    await deliver_panelpay_order(order)
+                elif provider_status in ("EXPIRED", "LATE_PAYMENT", "FAILED", "CANCELLED"):
                     await expire_order(order["order_id"])
                 elif order["status"] == "PENDING" and expires_at and expires_at > now:
-                    asyncio.create_task(monitor_famgateway_order(order["order_id"]))
+                    asyncio.create_task(monitor_panelpay_order(order["order_id"]))
                 elif expired_during_recovery:
-                    await bot.send_message(order["user_id"], "⌛ <b>Payment QR Expired</b>\n\nYour 5-minute payment window ended while the bot was restarting. If you already paid, your verified payment will still be handled safely.")
+                    await bot.send_message(order["user_id"], "⌛ <b>Payment QR Expired</b>\n\nYour 15-minute payment window ended while the bot was restarting. If you already paid, your verified payment will still be handled safely.")
             except Exception:
                 # A single provider/network failure must not stop recovery of other orders.
-                log.exception("FamGateway recovery failed for order %s", order.get("order_id"))
+                log.exception("PanelPay recovery failed for order %s", order.get("order_id"))
     except Exception:
-        log.exception("FamGateway startup payment recovery failed")
+        log.exception("PanelPay startup payment recovery failed")
 
 
 SETTING_DEFAULTS = {
@@ -686,7 +685,7 @@ async def save_start_contact(message:Message,state:FSMContext):
     raw_phone = str(contact.phone_number or "").strip()
     phone_digits = re.sub(r"\D", "", raw_phone)
     # Telegram shares the user's international phone number. E.164 allows 7–15 digits.
-    # Keep Indian numbers in the existing 10-digit format for FamGateway compatibility;
+    # Keep Indian numbers in the existing 10-digit format for PanelPay compatibility;
     # store other countries with their calling code (e.g. Nepal 977xxxxxxxxx).
     if not (7 <= len(phone_digits) <= 15) or phone_digits.startswith("0"):
         await message.answer("Please share a valid international mobile number using the button, including your country code.")
@@ -1069,7 +1068,7 @@ async def adminshops_generate_for_order(order):
                 await notify_adminshops_pending(latest, note)
                 log.exception("AdminShops key generated but customer delivery failed for order %s", order["order_id"])
                 return True
-            payment_label = "Wallet" if order.get("payment_method") == "WALLET" else "FamGateway UPI"
+            payment_label = "Wallet" if order.get("payment_method") == "WALLET" else "PanelPay UPI"
             await notify_payment_success(completed, payment_label)
             await notify_purchase_success(completed, completed["key_text"], latest_plan, payment_label)
             await broadcast_purchase_feedback(completed, completed["key_text"], latest_plan)
@@ -1134,7 +1133,7 @@ async def finish_glory_launch(order_id, launch):
                     f"🏰 Guild ID: <code>{html.escape(str(completed.get('guild_id') or ''))}</code>\n"
                     "Your launch has been completed successfully. Thank you for choosing Maddy X Shop!")
             except Exception: log.exception("Guild Glory completion notification failed for %s",order_id)
-            await notify_payment_success(completed,"Wallet" if (await get_order(order_id)).get("payment_method")=="WALLET" else "FamGateway UPI")
+            await notify_payment_success(completed,"Wallet" if (await get_order(order_id)).get("payment_method")=="WALLET" else "PanelPay UPI")
             await notify_referral_reward(completed["user_id"])
         return True
     if state=="failed" and bool((launch or {}).get("refunded")):
@@ -1274,12 +1273,12 @@ async def upi_begin(call:CallbackQuery,state:FSMContext):
         await progress.edit_text('❌ Price is Not Set for your account type.')
         return
     amount=round(unit*quantity,2)
-    order=await create_order(call.from_user.id,plan_id,amount,quantity,"FAM",guild_id=guild_id)
+    order=await create_order(call.from_user.id,plan_id,amount,quantity,"PANELPAY",guild_id=guild_id)
     await state.clear()
     try:
         note=f"Maddy X Shop {order['order_id']} · {p['product_name']} {p['duration']}"
-        payment=await fam_create_qr(amount,call.from_user.full_name or f"user{call.from_user.id}",user['phone'],note)
-        await set_famgateway_order_id(order['order_id'],payment['order_id'])
+        payment=await panelpay_create_qr(amount,call.from_user.full_name or f"user{call.from_user.id}",user['phone'],note)
+        await set_panelpay_order_id(order['order_id'],payment['order_id'])
         await notify_new_purchase_pending({**order, "amount_inr": amount}, p, call.from_user.id)
         glory_order=bool(p.get("needs_guild_id"))
         quantity_label="1 Guild Glory launch" if glory_order else f"{quantity} key(s)"
@@ -1290,14 +1289,14 @@ async def upi_begin(call:CallbackQuery,state:FSMContext):
                  f"🆔 Ref ID: <code>{order['order_id']}</code>\n\n"
                  "📲 Scan this UPI QR with Paytm, PhonePe, or any UPI app.\n"
                  f"⚡ Payment is verified automatically. {delivery_label}\n"
-                 "⏰ This order will expire in 5 minutes.")
+                 "⏰ This order will expire in 15 minutes.")
         try: await progress.delete()
         except Exception: pass
         # QR-only payment message: no UPI intent, checkout, or status buttons.
-        await call.message.answer_photo(photo=payment['qr_url'],caption=caption)
-        asyncio.create_task(monitor_famgateway_order(order['order_id']))
+        await call.message.answer_photo(photo=BufferedInputFile(payment["qr_bytes"], filename="panelpay_qr.png"),caption=caption)
+        asyncio.create_task(monitor_panelpay_order(order['order_id']))
     except Exception:
-        log.exception("FamGateway QR creation failed")
+        log.exception("PanelPay QR creation failed")
         try: await progress.edit_text("❌ Could not generate the UPI QR. Please try again.")
         except Exception: pass
         await expire_order(order['order_id'])
@@ -1311,17 +1310,17 @@ async def check_payment(call:CallbackQuery):
     if order['status']=="REFUNDED":
         await callback_answer(call, "Payment was refunded to your wallet.",show_alert=True);return
     try:
-        is_paid, provider_status, paid_amount = await famgateway_payment_confirmed(order)
+        is_paid, provider_status, paid_amount = await panelpay_payment_confirmed(order)
         if is_paid:
-            await deliver_famgateway_order(order)
+            await deliver_panelpay_order(order)
             await callback_answer(call, "Payment verified!");return
-        if provider_status == "EXPIRED":
+        if provider_status in ("EXPIRED", "LATE_PAYMENT", "FAILED", "CANCELLED"):
             await expire_order(order_id)
             await call.message.answer("⌛ <b>QR Expired</b>\nThis payment QR has expired. Please create a new order.")
             await callback_answer(call, "QR expired.",show_alert=True);return
         await callback_answer(call, "Payment not yet confirmed. Try again in a few seconds.",show_alert=True)
     except Exception:
-        log.exception("FamGateway payment status check failed")
+        log.exception("PanelPay payment status check failed")
         await callback_answer(call, "Could not check payment status. Please try again.",show_alert=True)
 
 @dp.callback_query(F.data=="orders")
@@ -1444,22 +1443,22 @@ async def start_topup_payment(message:Message,amount:float,user_id=None,customer
     user_id=user_id or message.from_user.id;customer_name=customer_name or message.from_user.full_name or "Customer"
     u=await get_user(user_id)
     if not u or not u.get('phone'):await message.answer("Please verify your phone number with /start before adding balance.");return
-    order=await create_topup_order(user_id,amount,"FAM_TOPUP")
+    order=await create_topup_order(user_id,amount,"PANELPAY_TOPUP")
     try:
-        payment=await fam_create_qr(amount,customer_name,u['phone'],f"Maddy X Shop wallet top-up {order['order_id']}")
-        await set_famgateway_order_id(order['order_id'],payment['order_id'])
+        payment=await panelpay_create_qr(amount,customer_name,u['phone'],f"Maddy X Shop wallet top-up {order['order_id']}")
+        await set_panelpay_order_id(order['order_id'],payment['order_id'])
         await notify_new_deposit_pending({**order, "amount_inr": amount}, user_id)
         caption=(f"💰 <b>WALLET TOP-UP</b>\n"
                  f"💰 Total Amount: <b>₹{payment['amount']:.2f}</b>\n"
                  f"🆔 Ref ID: <code>{order['order_id']}</code>\n\n"
                  "📲 Scan this UPI QR with Paytm, PhonePe, or any UPI app.\n"
                  "⚡ Your wallet will be credited automatically after payment confirmation.\n"
-                 "⏰ This order will expire in 5 minutes.")
+                 "⏰ This order will expire in 15 minutes.")
         # QR-only wallet top-up message; verification continues in the background.
-        await message.answer_photo(photo=payment['qr_url'],caption=caption)
-        asyncio.create_task(monitor_famgateway_order(order['order_id']))
+        await message.answer_photo(photo=BufferedInputFile(payment["qr_bytes"], filename="panelpay_qr.png"),caption=caption)
+        asyncio.create_task(monitor_panelpay_order(order['order_id']))
     except Exception:
-        log.exception("FamGateway wallet top-up QR creation failed")
+        log.exception("PanelPay wallet top-up QR creation failed")
         await expire_order(order['order_id'])
         await message.answer("Could not generate your payment QR. No payment was taken. Please try again.")
 
@@ -1549,7 +1548,7 @@ async def admin_menu(call:CallbackQuery,state:FSMContext):
     elif section=="paymentcheck":
         await state.set_state(AdminState.admin_input)
         await state.update_data(admin_action="paymentcheck_order_id")
-        await call.message.answer("🧾 <b>Payment Check</b>\nSend the order ID to verify its FamGateway payment status.\n\nSend /cancel to stop.")
+        await call.message.answer("🧾 <b>Payment Check</b>\nSend the order ID to verify its PanelPay payment status.\n\nSend /cancel to stop.")
         await callback_answer(call)
         return
     elif section=="pidproducts":
@@ -2399,11 +2398,11 @@ async def admin_button_input(message:Message,state:FSMContext):
             if not order:
                 await message.answer("❌ Order not found. Send another order ID, or /cancel to stop.")
                 return
-            if order.get("payment_method") not in ("FAM", "FAM_TOPUP"):
+            if order.get("payment_method") not in ("PANELPAY", "PANELPAY_TOPUP"):
                 await state.clear()
-                await message.answer(f"🧾 <b>{html.escape(order_id)}</b>\nLocal status: {html.escape(str(order.get('status') or 'UNKNOWN'))}\nPayment method: {html.escape(str(order.get('payment_method') or 'UNKNOWN'))}\nThis is not a FamGateway UPI QR order.",reply_markup=admin_keyboard())
+                await message.answer(f"🧾 <b>{html.escape(order_id)}</b>\nLocal status: {html.escape(str(order.get('status') or 'UNKNOWN'))}\nPayment method: {html.escape(str(order.get('payment_method') or 'UNKNOWN'))}\nThis is not a PanelPay UPI QR order.",reply_markup=admin_keyboard())
                 return
-            is_paid,status,paid=await famgateway_payment_confirmed(order)
+            is_paid,status,paid=await panelpay_payment_confirmed(order)
             await state.clear()
             await message.answer(
                 f"🧾 <b>PAYMENT CHECK</b>\n\nOrder ID: <code>{html.escape(order_id)}</code>\n"
@@ -3245,10 +3244,10 @@ async def admin_payment_check(message:Message):
     if not order_id:await message.answer("Usage: /paymentcheck ORDER_ID");return
     order=await get_order(order_id)
     if not order:await message.answer("Order not found.");return
-    if order.get("payment_method") not in ("FAM", "FAM_TOPUP"):
+    if order.get("payment_method") not in ("PANELPAY", "PANELPAY_TOPUP"):
         await message.answer(f"{order_id}: {order['status']} (not a UPI QR order)");return
     try:
-        is_paid,status,paid=await famgateway_payment_confirmed(order)
+        is_paid,status,paid=await panelpay_payment_confirmed(order)
         await message.answer(f"🧾 <b>{order_id}</b>\nLocal status: {order['status']}\nPayment status: {html.escape(str(status))}\nVerified paid: {'YES' if is_paid else 'NO'}\nPaid amount: ₹{paid:.2f}\nOrder amount: ₹{order['amount_inr']:.2f}")
     except Exception:
         log.exception("Admin payment status lookup failed");await message.answer("Could not fetch payment status. Please try again.")
@@ -3284,36 +3283,6 @@ async def run_webhook_server():
         except Exception:
             log.exception("Health check failed")
             return web.json_response({"status":"degraded","database":"unavailable"},status=503)
-
-    async def famgateway_webhook(request):
-        raw=await request.read()
-        signature=request.headers.get("x-famgateway-signature", "")
-        expected=hmac.new(FAMGATEWAY_API_KEY.encode("utf-8"),raw,hashlib.sha256).hexdigest()
-        if not signature or not hmac.compare_digest(expected,signature):
-            return web.Response(status=401,text="Invalid FamGateway signature")
-        try:
-            payload=json.loads(raw)
-            if not isinstance(payload,dict):return web.Response(status=400,text="Invalid payload")
-            if str(payload.get("event") or "").lower() not in ("payment.success", "") and str(payload.get("status") or "").lower() != "success":
-                return web.Response(text="Ignored")
-            fam_order_id=str(payload.get("order_id") or "")
-            if not fam_order_id:return web.Response(status=400,text="Missing order_id")
-            order=await get_order_by_famgateway_id(fam_order_id)
-            if not order:
-                log.warning("FamGateway webhook for unknown order %s",fam_order_id)
-                return web.Response(text="Unknown order")
-            # Never trust webhook payload alone: perform authoritative server-to-server verification.
-            is_paid,status,paid_amount=await famgateway_payment_confirmed(order)
-            try:webhook_amount=round(float(payload.get("amount") or payload.get("payable_amount") or 0),2)
-            except (TypeError,ValueError):webhook_amount=0.0
-            if is_paid and abs(webhook_amount-order["amount_inr"])<0.005 and abs(paid_amount-order["amount_inr"])<0.005:
-                await deliver_famgateway_order(order)
-            elif status=="EXPIRED":
-                await expire_order(order["order_id"])
-        except Exception:
-            log.exception("FamGateway webhook processing failed")
-            return web.Response(status=500,text="Webhook processing error")
-        return web.Response(text="OK")
 
     async def central_auth(request):
         expected=os.getenv("CENTRAL_MANAGER_API_KEY","").strip()
@@ -3393,7 +3362,6 @@ async def run_webhook_server():
     app.router.add_get("/central-manager/catalog",central_catalog)
     app.router.add_post("/central-manager/listing/preview",central_preview)
     app.router.add_post("/central-manager/listing/apply",central_apply)
-    app.router.add_post("/famgateway/webhook",famgateway_webhook)
     runner=web.AppRunner(app);await runner.setup();port=int(os.getenv("PORT","8080"));site=web.TCPSite(runner,"0.0.0.0",port);await site.start()
     log.info("Webhook listening on port %s",port)
     return runner
@@ -3417,7 +3385,7 @@ async def main():
             log.exception("Admin notification bot token is invalid or unavailable")
     await bot.set_my_commands([BotCommand(command="start",description="Open Shop Menu")])
     runner=await run_webhook_server()
-    recovery_task=asyncio.create_task(recover_famgateway_orders_on_startup())
+    recovery_task=asyncio.create_task(recover_panelpay_orders_on_startup())
     for pending_glory in await list_pending_glory_orders():
         asyncio.create_task(monitor_glory_launch(pending_glory["order_id"]))
     try:await dp.start_polling(bot)
@@ -3426,7 +3394,7 @@ async def main():
         try: await recovery_task
         except asyncio.CancelledError: pass
         await runner.cleanup()
-        await close_famgateway_session()
+        await close_panelpay_session()
         await close_db()
         await bot.session.close()
         if admin_notify_bot:

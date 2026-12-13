@@ -8,7 +8,7 @@ Required:
 - `BOT_TOKEN`
 - `ADMIN_IDS`
 - `DATABASE_URL`
-- `FAMGATEWAY_API_KEY`
+- `PANELPAY_API_KEY`
 - `PUBLIC_BASE_URL` — public HTTPS Railway domain, without a trailing slash
 - `ADMINSHOPS_API_TOKEN` — required for API-backed plans and Central Manager catalog fetching
 - `CENTRAL_MANAGER_API_KEY` — optional shared secret used by the separate Central Manager website to connect to this bot
@@ -22,25 +22,27 @@ Optional PostgreSQL pool tuning:
 
 ## Payment flow
 
-Product purchases and wallet top-ups use FamGateway dynamic UPI QR sessions. The bot sends the QR image in Telegram, checks payment status server-side, and accepts signed webhooks only after server-to-server verification. Order ID and exact INR amount are validated before fulfillment. Database locks and unique wallet transaction references protect against duplicate delivery or wallet credit.
+Product purchases and wallet top-ups use PanelPay UPI QR orders. The bot creates an order through the PanelPay merchant REST API, generates a Telegram-ready QR image from the returned UPI payment link, and polls the authenticated order-status endpoint. The bot only fulfills an order when PanelPay reports `paid` and the provider order ID and exact INR amount match. PanelPay orders expire after 15 minutes. Database locks and unique wallet transaction references protect against duplicate delivery or wallet credit.
 
-Set the FamGateway webhook URL to:
+Set these Railway variables:
+- `PANELPAY_API_KEY` — API key generated in the PanelPay merchant dashboard.
+- `PANELPAY_API_URL` — PanelPay API server URL; default: `https://panlpe-production.up.railway.app`.
 
-`https://YOUR-RAILWAY-DOMAIN/famgateway/webhook`
+No payment webhook URL is required for this bot integration; status is checked using `GET /api/public/v1/orders/{order_id}`.
 
 ## Deploy
 
 1. Replace the old project files with the contents of this ZIP.
 2. Set the required environment variables in Railway. Remove unused `CASHFREE_*` variables from Railway if any remain; this build does not read them.
 3. Keep your existing PostgreSQL `DATABASE_URL`; do not reset or delete the database.
-4. Configure the webhook URL above in FamGateway.
+4. Configure `PANELPAY_API_KEY` and `PANELPAY_API_URL` in Railway Variables.
 5. Deploy and make a small real payment test. Confirm that funds reach the intended receiving account and the bot fulfills the order once.
 
-The startup migration adds the FamGateway order reference and unique index without deleting existing order or inventory records. A legacy Cashfree database column is intentionally retained for compatibility with existing PostgreSQL databases; no Cashfree gateway code or checkout flow is included.
+The startup migration adds a dedicated `panelpay_order_id` column and unique index without deleting existing order or inventory records. The old FamGateway order-ID column and Cashfree payment-link column remain only for historical database compatibility; this build contains no active FamGateway or Cashfree checkout integration.
 
 ## Important
 
-Live FamGateway merchant access, Railway deployment, Telegram delivery and real-money transactions cannot be tested from this build environment. Confirm the provider's terms and that your product category is permitted before accepting payments. Never share your API key, bot token or database URL.
+Live PanelPay merchant access, Railway deployment, Telegram delivery and real-money transactions cannot be tested from this build environment. Confirm the provider's terms and that your product category is permitted before accepting payments. Never share your API key, bot token or database URL.
 
 ## Private admin notification bot (optional)
 
